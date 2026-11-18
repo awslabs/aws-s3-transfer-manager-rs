@@ -280,8 +280,23 @@ struct IterationResult {
 struct ManifestEntry {
     key: String,
     local: String,
+    /// Destination relative to the upload prefix; absent uses the local path.
+    #[serde(default)]
+    upload_key: Option<String>,
     #[allow(dead_code)]
     size: u64,
+}
+
+impl ManifestEntry {
+    /// Joins the upload prefix with the explicit destination or legacy local path.
+    fn upload_destination(&self, prefix: &str) -> String {
+        let relative = self.upload_key.as_deref().unwrap_or(&self.local);
+        if prefix.is_empty() || prefix.ends_with('/') {
+            format!("{prefix}{relative}")
+        } else {
+            format!("{prefix}/{relative}")
+        }
+    }
 }
 
 /// An invalid argument or argument combination, reported as a usage error.
@@ -480,13 +495,7 @@ async fn do_manifest_upload(
     for entry in entries {
         let tm = tm.clone();
         let bucket = bucket.to_string();
-        // Match `upload_objects`: no separator after an empty prefix or one that
-        // already ends with `/`.
-        let upload_key = if key_prefix.is_empty() || key_prefix.ends_with('/') {
-            format!("{key_prefix}{}", entry.local)
-        } else {
-            format!("{key_prefix}/{}", entry.local)
-        };
+        let upload_key = entry.upload_destination(key_prefix);
         let source = source_dir.join(&entry.local);
         set.spawn(async move { do_single_upload(&tm, &bucket, &upload_key, &source).await });
     }

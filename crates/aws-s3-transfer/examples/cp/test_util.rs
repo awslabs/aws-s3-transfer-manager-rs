@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-//! Exercises report generation through the copy runner's download paths.
+//! Exercises the copy runner's manifest routing and download integrity reports.
 
 use super::*;
 use aws_smithy_http_client::test_util::{ReplayEvent, StaticReplayClient};
@@ -108,6 +108,7 @@ async fn manifest_download_retains_the_single_object_outcome() {
     let entries = [ManifestEntry {
         key: "key".into(),
         local: "out.bin".into(),
+        upload_key: None,
         size: 5,
     }];
     let (bytes, validation) =
@@ -178,6 +179,119 @@ async fn corrupted_download_does_not_publish_a_success_report() {
     .await
     .is_err());
     assert!(!dir.path().join("engine-report.json").exists());
+}
+
+#[test]
+fn upload_manifest_destinations_are_independent_of_the_source_path() {
+    let entries: Vec<ManifestEntry> = serde_json::from_value(serde_json::json!([
+        {"key": "unused", "local": "data.bin", "upload_key": "first.bin", "size": 5},
+        {"key": "unused", "local": "data.bin", "upload_key": "second.bin", "size": 5},
+        {"key": "unused", "local": "nested/legacy.bin", "size": 5}
+    ]))
+    .unwrap();
+    for prefix in ["uploads/run", "uploads/run/"] {
+        assert_eq!(
+            entries[0].upload_destination(prefix),
+            "uploads/run/first.bin"
+        );
+        assert_eq!(
+            entries[1].upload_destination(prefix),
+            "uploads/run/second.bin"
+        );
+        assert_eq!(
+            entries[2].upload_destination(prefix),
+            "uploads/run/nested/legacy.bin"
+        );
+    }
+    assert_eq!(entries[0].local, entries[1].local);
+    assert_eq!(entries[0].upload_destination(""), "first.bin");
+    assert_eq!(entries[2].upload_destination(""), "nested/legacy.bin");
+}
+
+#[tokio::test]
+async fn manifest_upload_requests_reuse_the_source_and_address_distinct_objects() {
+    let events = (0..3)
+        .map(|_| {
+            ReplayEvent::new(
+                http::Request::builder()
+                    .uri("https://unused")
+                    .body(SdkBody::empty())
+                    .unwrap(),
+                http::Response::builder()
+                    .status(200)
+                    .header("etag", "test-etag")
+                    .body(SdkBody::empty())
+                    .unwrap(),
+            )
+        })
+        .collect();
+    let replay = StaticReplayClient::new(events);
+    let shared = aws_config::SdkConfig::builder()
+        .region(aws_config::Region::new("us-east-1"))
+        .credentials_provider(aws_sdk_s3::config::SharedCredentialsProvider::new(
+            aws_sdk_s3::config::Credentials::for_tests(),
+        ))
+        .http_client(replay.clone())
+        .behavior_version(BehaviorVersion::latest())
+        .request_checksum_calculation(
+            aws_smithy_types::checksum_config::RequestChecksumCalculation::WhenRequired,
+        )
+        .build();
+    let tm = aws_s3_transfer::Client::new(
+        Config::builder()
+            .s3_config(&shared)
+            .runtime_config(RuntimeConfig::multi_thread_tokio())
+            .build()
+            .unwrap(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("data.bin"), b"hello")
+        .await
+        .unwrap();
+    let entries: Vec<ManifestEntry> = serde_json::from_value(serde_json::json!([
+        {"key": "unused", "local": "data.bin", "upload_key": "first.bin", "size": 5},
+        {"key": "unused", "local": "data.bin", "upload_key": "second.bin", "size": 5},
+        {"key": "unused", "local": "data.bin", "upload_key": "third.bin", "size": 5}
+    ]))
+    .unwrap();
+    assert_eq!(
+        do_manifest_upload(&tm, "bucket", "uploads/run", &entries, dir.path())
+            .await
+            .unwrap(),
+        15
+    );
+    let mut keys = Vec::new();
+    for request in replay.actual_requests() {
+        assert_eq!(request.method(), "PUT");
+        keys.push(
+            request
+                .uri()
+                .parse::<http::Uri>()
+                .unwrap()
+                .path()
+                .to_string(),
+        );
+        assert_eq!(
+            aws_smithy_types::byte_stream::ByteStream::new(
+                request.body().try_clone().expect("retryable file body"),
+            )
+            .collect()
+            .await
+            .unwrap()
+            .into_bytes()
+            .as_ref(),
+            b"hello",
+        );
+    }
+    keys.sort();
+    assert_eq!(
+        keys,
+        [
+            "/uploads/run/first.bin",
+            "/uploads/run/second.bin",
+            "/uploads/run/third.bin"
+        ]
+    );
 }
 
 // A listing with no objects completes no downloads. The transfer succeeds, so
