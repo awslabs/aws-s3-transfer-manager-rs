@@ -31,6 +31,14 @@ use tokio::fs;
 
 type BoxError = Box<dyn Error + Send + Sync>;
 
+#[path = "cp/validation.rs"]
+mod validation;
+use validation::ResponseValidation;
+
+#[cfg(test)]
+#[path = "cp/test_util.rs"]
+mod test_util;
+
 #[cfg(not(target_env = "msvc"))]
 use jemallocator::Jemalloc;
 
@@ -315,15 +323,18 @@ async fn do_single_download(
     bucket: &str,
     key: &str,
     dest: &Path,
-) -> Result<u64, BoxError> {
+) -> Result<(u64, ResponseValidation), BoxError> {
     let is_dev_null = dest == Path::new("/dev/null");
 
     if is_dev_null {
         let mut handle = tm.download().bucket(bucket).key(key).initiate()?;
         drain_body(handle.body_mut()).await?;
         let obj_size_bytes = handle.object_meta().await?.total_object_size();
-        handle.join().await?;
-        Ok(obj_size_bytes)
+        let output = handle.join().await?;
+        Ok((
+            obj_size_bytes,
+            ResponseValidation::from_checks(output.integrity_checks()),
+        ))
     } else {
         let handle = tm
             .download()
@@ -332,8 +343,11 @@ async fn do_single_download(
             .write_to_path(dest)
             .await?;
         let obj_size_bytes = handle.object_meta().await?.total_object_size();
-        handle.join().await?;
-        Ok(obj_size_bytes)
+        let output = handle.join().await?;
+        Ok((
+            obj_size_bytes,
+            ResponseValidation::from_checks(output.integrity_checks()),
+        ))
     }
 }
 
@@ -342,7 +356,7 @@ async fn do_recursive_download(
     bucket: &str,
     key_prefix: &str,
     dest: &Path,
-) -> Result<u64, BoxError> {
+) -> Result<(u64, ResponseValidation), BoxError> {
     fs::create_dir_all(dest).await?;
 
     let handle = tm
@@ -365,7 +379,10 @@ async fn do_recursive_download(
         output.objects_downloaded(),
         ByteSize::new(transfer_size_bytes)
     );
-    Ok(transfer_size_bytes)
+    Ok((
+        transfer_size_bytes,
+        ResponseValidation::unknown(output.objects_downloaded()),
+    ))
 }
 
 async fn do_single_upload(
@@ -423,7 +440,7 @@ async fn do_manifest_download(
     bucket: &str,
     entries: &[ManifestEntry],
     dest_dir: &Path,
-) -> Result<u64, BoxError> {
+) -> Result<(u64, ResponseValidation), BoxError> {
     use tokio::task::JoinSet;
     let mut set = JoinSet::new();
     for entry in entries {
@@ -442,10 +459,13 @@ async fn do_manifest_download(
         set.spawn(async move { do_single_download(&tm, &bucket, &key, &dest).await });
     }
     let mut total = 0u64;
+    let mut validation = ResponseValidation::default();
     while let Some(result) = set.join_next().await {
-        total += result??;
+        let (bytes, outcome) = result??;
+        total += bytes;
+        validation.add(outcome);
     }
-    Ok(total)
+    Ok((total, validation))
 }
 
 async fn do_manifest_upload(
@@ -886,6 +906,7 @@ async fn transfer(
     let json_output = matches!(args.output, OutputFormat::Json);
 
     let mut iteration_results = Vec::new();
+    let mut validations = Vec::new();
     for i in 1..=args.iterations {
         let start = SystemTime::now();
         let wall_start = time::Instant::now();
@@ -898,11 +919,13 @@ async fn transfer(
             Direction::Download => {
                 let (bucket, key) = args.source.expect_s3().parts();
                 let dest = args.dest.expect_local();
-                match (&manifest, args.recursive) {
+                let (bytes, validation) = match (&manifest, args.recursive) {
                     (Some(entries), _) => do_manifest_download(&tm, bucket, entries, dest).await?,
                     (None, true) => do_recursive_download(&tm, bucket, key, dest).await?,
                     (None, false) => do_single_download(&tm, bucket, key, dest).await?,
-                }
+                };
+                validations.push(validation);
+                bytes
             }
             Direction::Upload => {
                 let (bucket, key) = args.dest.expect_s3().parts();
@@ -948,6 +971,12 @@ async fn transfer(
             fs::write(format!("{dir}/iterations.json"), &json).await?;
         } else {
             println!("{json}");
+        }
+    }
+
+    if let Some(dir) = &args.output_dir {
+        if !validations.is_empty() {
+            validation::write(dir, &validations).await?;
         }
     }
 
