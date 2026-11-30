@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `BufferPoolBuilder::build` logs a warning when `MemoryBudgetConfig::Limit` exceeds the detected
+  memory of the machine or container. The limit is still used as given.
 - The `Display` of a failed HeadObject includes the HTTP status: `(404: NotFound)`, or `(403)` when
   there is no error code. A HEAD response has no body, so S3 sends no code for most failures. Other
   operations display as before.
