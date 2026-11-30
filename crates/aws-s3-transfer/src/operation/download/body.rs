@@ -587,6 +587,23 @@ pub(crate) fn new_recv_body_with_sink(
 ///
 /// Wraps potentially multiple streams of binary data into a single coherent stream.
 /// The data on this stream is sequenced into the correct order.
+///
+/// # Memory
+///
+/// Each chunk's data stays in the client's memory pool until every copy of it
+/// is dropped. This includes clones of [`ChunkOutput::data`] and any `Bytes`
+/// taken from it without copying, such as the results of
+/// [`SegmentedBytes::into_segments`](crate::memory::SegmentedBytes::into_segments).
+///
+/// The pool is shared by every transfer on the client, and by every client
+/// that uses the same pool through
+/// [`MemoryConfig::Explicit`](crate::config::MemoryConfig::Explicit). When data
+/// that the caller still holds fills the pool, this download and every other
+/// transfer that needs pool memory, including file uploads, wait until the
+/// caller drops data. The wait has no timeout and reports no error.
+///
+/// To keep data after reading the next chunk, copy it out of the pool, for
+/// example with `Vec::extend_from_slice`, and then drop the chunk.
 pub struct Body {
     consumer: RecvBufferConsumer<ChunkOutput>,
     notify: Arc<WakeNotify>,
@@ -610,6 +627,10 @@ pub struct ChunkOutput {
     /// Byte offset in the object where this chunk starts.
     pub(crate) offset: u64,
     /// The content associated with this ranged `GetObject` request.
+    ///
+    /// The bytes stay in the client's memory pool until this value and every
+    /// view taken from it without copying are dropped. Holding them can stop
+    /// other transfers; see the [memory section of `Body`](Body#memory).
     pub data: SegmentedBytes,
     /// The metadata associated with this particular ranged GetObject request. This contains all the
     /// metadata returned by the S3 GetObject operation.

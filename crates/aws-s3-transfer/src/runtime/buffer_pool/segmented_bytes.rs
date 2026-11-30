@@ -35,6 +35,10 @@ use crate::runtime::sync::sync::Arc;
 /// owners. Advancing one clone releases an owner only after all other clones
 /// and immutable views have released it.
 ///
+/// Bytes backed by a [`BufferPool`] count against the pool's capacity until
+/// that release, so other transfers that need pool memory can wait on them.
+/// Copying the bytes out and dropping this value returns the memory.
+///
 /// [`Self::into_contiguous`] is zero-copy for zero or one remaining segment.
 /// Multiple remaining segments are copied in logical order.
 #[derive(Clone)]

@@ -277,6 +277,9 @@ pub enum MemoryConfig {
 /// is unavailable. A single reservation larger than the resolved capacity is
 /// rejected. Unreserved acquisition and process or runtime overhead are
 /// outside this ceiling.
+///
+/// Downloaded data counts against the capacity until the caller drops it. See
+/// [`Body`](crate::operation::download::Body#memory).
 #[non_exhaustive]
 #[derive(Debug, Clone, Default)]
 pub enum MemoryBudgetConfig {
