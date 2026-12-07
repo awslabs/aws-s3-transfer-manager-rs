@@ -90,12 +90,10 @@ module SyncLinkMerge {
     else []
 
   // The hold a walk error leaves on the destination, in operation/sync/walk.rs cost_of. A loop and a
-  // link that reaches nothing hold only the keys below the name. Without "fix", cost_of files a
-  // link that stat answers ENOTDIR under the catch-all arm, which holds the name too, and the run
-  // records a walk failure. With "fix", cost_of treats it as a link that reaches nothing.
+  // link that reaches nothing hold only the keys below the name. FsWalk::read_dir files a link that
+  // stat answers ENOTDIR as a link that reaches nothing.
   pure def WalkHold(t: int, k: int -> str): Set[Key] =
-    if (k.get(t) == "enotdir" and not(Fix)) NameAndBelow(t)
-    else if (k.get(t).in(Set("loop").union(ReachesNothing))) Below(t)
+    if (k.get(t).in(Set("loop").union(ReachesNothing))) Below(t)
     else Set()
 
   // The bucket listing. The filter excludes a link's own name on both sides, so the bucket key at
@@ -352,10 +350,10 @@ module SyncLinkMerge {
     },
   }
 
-  // own_name: the walk failures the run records. Without "fix", the run fails on a link that stat
-  // answers ENOTDIR.
-  val WalkFailures: Set[int] =
-    if (way == "download" and follow and not(Fix)) Tops.filter(t => kind.get(t) == "enotdir") else Set()
+  // own_name: the walk failures the run records at a top-level name. A link that reaches nothing is
+  // no walk failure in a download's destination, and that includes a link that stat answers
+  // ENOTDIR.
+  val WalkFailures: Set[int] = Set()
 
   // own_name: what a download with no-overwrite must keep at a key's own name. A file and a link to a
   // folder count as something there, and so does a loop, which reaches a folder. With following

@@ -1215,6 +1215,51 @@ async fn a_root_spelled_through_a_link_and_back_acts_where_the_walk_read() {
     );
 }
 
+// A link whose target runs through a file, such as `a.txt/` or `a.txt/inner`, reaches nothing.
+// `stat` answers ENOTDIR for it, where a dangling link gets ENOENT. In a download's destination,
+// such a link is no failure, its own name stays free, and the download replaces it.
+#[cfg(unix)]
+#[cfg_attr(miri, ignore)]
+#[tokio::test]
+async fn a_link_whose_target_runs_through_a_file_reaches_nothing() {
+    const WHEN: i64 = 1_600_000_000;
+    let mut failures = Vec::new();
+    for target in ["a.txt/", "a.txt/inner"] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().canonicalize().expect("canonical root");
+        stamp_hello(&root.join("a.txt"), WHEN);
+        std::os::unix::fs::symlink(target, root.join("flink")).expect("a link");
+        let stat = std::fs::metadata(root.join("flink")).expect_err("the link reaches nothing");
+        assert_eq!(
+            stat.raw_os_error(),
+            Some(nix::errno::Errno::ENOTDIR as i32),
+            "{target}"
+        );
+        let (t, ctx, rx) = downloading_into_walking(
+            &root,
+            a_bucket_to_download(&["a.txt", "flink"], WHEN),
+            DeleteMode::Off,
+            Walker::builder().follow_symlinks(true).build(),
+        );
+        run_managed(&t, &ctx, rx).await;
+        if !std::fs::symlink_metadata(root.join("flink")).is_ok_and(|meta| meta.is_file()) {
+            failures.push(format!(
+                "{target}: the download did not replace a link that reaches nothing"
+            ));
+        }
+        let walk_failures = t.inner.state.lock().snapshot().walk_failures;
+        if walk_failures != 0 {
+            failures.push(format!(
+                "{target}: the link counted as {walk_failures} walk failure(s)"
+            ));
+        }
+        if t.outcome() != RunOutcome::Clean {
+            failures.push(format!("{target}: {:?}, want Clean", t.outcome()));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
 // More link names than the bound. The run cannot tell which deletes are safe, so it keeps every one
 // of them. The walk has a bound of its own for the links it follows while the scan reads. Either
 // bound keeps the file here. `the_link_scan_gives_up_past_its_bound` tests the scan's bound alone.

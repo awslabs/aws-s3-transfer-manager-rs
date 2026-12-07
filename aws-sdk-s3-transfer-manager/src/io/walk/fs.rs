@@ -1126,8 +1126,9 @@ impl FsWalk {
                         match e.kind() {
                             // A dangling link can still stand for a directory, such as one on an
                             // unmounted volume. The key stream costs the link as its name and every
-                            // key under it.
-                            std::io::ErrorKind::NotFound => {
+                            // key under it. A target that runs through a file, such as `a.txt/`,
+                            // reaches nothing too, and `stat` answers ENOTDIR for it.
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => {
                                 result.errors.push(WalkError::new(
                                     Some(path),
                                     WalkErrorKind::BrokenSymlink,
