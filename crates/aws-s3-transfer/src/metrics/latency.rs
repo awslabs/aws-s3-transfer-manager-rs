@@ -16,6 +16,8 @@ use std::future::Future;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use aws_sdk_s3::config::{AsyncSleep, SharedAsyncSleep};
+
 /// Successful samples required before a deadline is applied. Below this the
 /// controller only observes latency and buffers samples for the seed;
 /// [`LatencyTracker::guarded`] runs untimed.
@@ -314,6 +316,9 @@ impl LatencyTracker {
 
     /// Run `fut` once, hedging it against the adaptive deadline when affordable.
     ///
+    /// The deadline is a `sleep_impl` sleep raced against `fut`; `fut` is polled
+    /// first, so a result ready together with the deadline wins.
+    ///
     /// A hedge (cancel-and-reissue on deadline exceedance) is armed only when
     /// `allow_hedge` is set, the controller is warm, and the hedge budget can
     /// afford one — otherwise `fut` runs untimed and can only fail with its inner
@@ -329,6 +334,7 @@ impl LatencyTracker {
     /// Retry and classification live in [`crate::retry`].
     pub(crate) async fn guarded<T, E, Fut>(
         &self,
+        sleep_impl: &SharedAsyncSleep,
         allow_hedge: bool,
         fut: Fut,
     ) -> Result<T, GuardError<E>>
@@ -344,13 +350,19 @@ impl LatencyTracker {
                 }
                 Err(e) => Err(GuardError::Inner(e)),
             },
-            Some(dl) => match tokio::time::timeout(dl, fut).await {
-                Ok(Ok(val)) => {
+            // The deadline is polled outside Tokio's cooperative budget, so a
+            // request that exhausts the budget cannot hold it off.
+            Some(dl) => match tokio::select! {
+                biased;
+                out = fut => Some(out),
+                () = tokio::task::unconstrained(sleep_impl.sleep(dl)) => None,
+            } {
+                Some(Ok(val)) => {
                     self.record(start.elapsed());
                     Ok(val)
                 }
-                Ok(Err(e)) => Err(GuardError::Inner(e)),
-                Err(_timeout) => {
+                Some(Err(e)) => Err(GuardError::Inner(e)),
+                None => {
                     // A hedge fired: charge the budget and record the timeout.
                     {
                         let mut c = self.controller.lock().unwrap();
@@ -383,6 +395,7 @@ impl std::fmt::Debug for LatencyTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::test_util::{block_on, tokio_sleep, RecordingSleep};
 
     /// Microseconds in the current deadline, or panic — for arithmetic asserts.
     fn dl_us(c: &DeadlineController) -> f64 {
@@ -663,7 +676,7 @@ mod tests {
 
         // 100ms would exceed a warm deadline, but cold applies none.
         let result = tracker
-            .guarded(true, async {
+            .guarded(&tokio_sleep(), true, async {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 Ok::<_, crate::error::Error>(42)
             })
@@ -684,7 +697,9 @@ mod tests {
         assert_eq!(tracker.deadline(), None, "precondition: one sample short");
 
         let result = tracker
-            .guarded(true, async { Ok::<_, crate::error::Error>(42) })
+            .guarded(&tokio_sleep(), true, async {
+                Ok::<_, crate::error::Error>(42)
+            })
             .await;
         assert!(matches!(result, Ok(42)));
         assert!(
@@ -702,13 +717,50 @@ mod tests {
             tracker.record(Duration::from_millis(100));
         }
         let result: Result<(), _> = tracker
-            .guarded(true, async {
+            .guarded(&tokio_sleep(), true, async {
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 Ok::<_, crate::error::Error>(())
             })
             .await;
         assert!(matches!(result, Err(GuardError::DeadlineExceeded(_))));
         assert_eq!(tracker.timeout_count(), 1);
+    }
+
+    #[test]
+    fn guarded_deadline_is_a_sleep_impl_sleep() {
+        // The deadline elapses when the injected sleep completes, with no Tokio
+        // runtime or timer: a future that never completes is cancelled at once
+        // because the recording sleep completes immediately.
+        let tracker = LatencyTracker::new();
+        for _ in 0..WARM_THRESHOLD {
+            tracker.record(Duration::from_millis(100));
+        }
+        let deadline = tracker.deadline().expect("warm deadline");
+        let sleep = RecordingSleep::default();
+        let result = block_on(tracker.guarded(
+            &sleep.as_shared_sleep(),
+            true,
+            std::future::pending::<Result<(), crate::error::Error>>(),
+        ));
+        assert!(matches!(result, Err(GuardError::DeadlineExceeded(d)) if d == deadline));
+        assert_eq!(sleep.requested(), [deadline]);
+        assert_eq!(tracker.timeout_count(), 1);
+    }
+
+    #[test]
+    fn guarded_ready_result_wins_over_elapsed_deadline() {
+        // `fut` is polled before the deadline, so a result ready on the first
+        // poll is returned even though the injected sleep is also ready.
+        let tracker = LatencyTracker::new();
+        for _ in 0..WARM_THRESHOLD {
+            tracker.record(Duration::from_millis(100));
+        }
+        let sleep = RecordingSleep::default();
+        let result = block_on(tracker.guarded(&sleep.as_shared_sleep(), true, async {
+            Ok::<_, crate::error::Error>(7)
+        }));
+        assert!(matches!(result, Ok(7)));
+        assert_eq!(tracker.timeout_count(), 0);
     }
 
     #[cfg_attr(miri, ignore)]
@@ -722,7 +774,7 @@ mod tests {
             tracker.record(Duration::from_millis(100));
         }
         let result = tracker
-            .guarded(false, async {
+            .guarded(&tokio_sleep(), false, async {
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 Ok::<_, crate::error::Error>(7)
             })
@@ -751,7 +803,7 @@ mod tests {
             assert!(!c.can_hedge(), "precondition: drained");
         }
         let result = tracker
-            .guarded(true, async {
+            .guarded(&tokio_sleep(), true, async {
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 Ok::<_, crate::error::Error>(9)
             })
@@ -765,7 +817,7 @@ mod tests {
     async fn guarded_inner_error_passed_through() {
         let tracker = LatencyTracker::new();
         let result: Result<(), _> = tracker
-            .guarded(true, async {
+            .guarded(&tokio_sleep(), true, async {
                 Err::<(), _>(crate::error::Error::new(
                     crate::error::ErrorKind::RuntimeError,
                     "simulated SDK error",
@@ -791,7 +843,7 @@ mod tests {
 
         // Resolves immediately with an error — well within the ~800ms deadline.
         let result: Result<(), _> = tracker
-            .guarded(true, async {
+            .guarded(&tokio_sleep(), true, async {
                 Err::<(), _>(crate::error::Error::new(
                     crate::error::ErrorKind::RuntimeError,
                     "simulated SDK error",

@@ -98,7 +98,9 @@ loop's value is throttle-storm recovery and transient-transport classification, 
 The loop calls `build(allow_hedge)` for a fresh future each attempt; `build` must produce an
 identical request each call so a retry re-sends or re-reads the same data. It re-issues up to
 `MAX_ATTEMPTS` (3), deciding each failure via a caller-supplied `classify` and sleeping a
-full-jittered backoff keyed on the 0-based retry index before rebuilding.
+full-jittered backoff keyed on the 0-based retry index before rebuilding. The backoff awaits the
+runtime's sleep: the S3 client's `sleep_impl` when one is configured
+([runtime.md](./runtime.md#sleep-precedence)).
 
 **Alternative: rely on the SDK's retry alone.** The SDK's retry is capable and covers the send path,
 but it structurally cannot cover a download body read (consumed after orchestration completes), and
@@ -171,7 +173,7 @@ let backoff = match classify(&ge) {
     RetryDecision::Retry => &transient,
     RetryDecision::RetryThrottle => &throttle,
 };
-tokio::time::sleep(backoff.delay(attempt - 1, fastrand::f64())).await;
+sleep_impl.sleep(backoff.delay(attempt - 1, fastrand::f64())).await;
 if is_hedge { hedged = true; }
 if !free_hedge { attempt += 1; }               // the free hedge does not advance the counter
 ```
