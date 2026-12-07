@@ -18,6 +18,7 @@ mod worker_pool;
 use super::{ExecutionRuntime, RuntimeComponents, ScheduledWork};
 use crate::runtime::sync::SubmissionGuard;
 use crate::transfer::{TransferId, WorkOutcome};
+use aws_sdk_s3::config::SharedAsyncSleep;
 use worker_pool::WorkerPool;
 
 /// Runtime that spawns tokio tasks to execute work from a shared [`WorkerPool`].
@@ -35,12 +36,12 @@ pub(crate) struct TokioMultiThreadRuntime {
 }
 
 impl TokioMultiThreadRuntime {
-    pub(crate) fn new(handle: Weak<crate::client::Handle>) -> Self {
+    pub(crate) fn new(handle: Weak<crate::client::Handle>, sleep_impl: SharedAsyncSleep) -> Self {
         // wasm targets have no blocking pool, so file I/O runs inline.
         let components = if cfg!(target_family = "wasm") {
-            RuntimeComponents::inline_io()
+            RuntimeComponents::inline_io(sleep_impl)
         } else {
-            RuntimeComponents::default()
+            RuntimeComponents::offloaded(sleep_impl)
         };
         Self {
             pool: Arc::new(WorkerPool::new()),
@@ -48,6 +49,12 @@ impl TokioMultiThreadRuntime {
             worker_count: AtomicUsize::new(0),
             components,
         }
+    }
+
+    /// Runtime with the default sleep, for tests that build a handle directly.
+    #[cfg(test)]
+    pub(crate) fn for_test(handle: Weak<crate::client::Handle>) -> Self {
+        Self::new(handle, crate::runtime::test_util::tokio_sleep())
     }
 
     /// Ensure workers are spawned on first dispatch.
@@ -283,7 +290,7 @@ mod tests {
         let slot_clone = slot.clone();
 
         let handle = Handle::new_for_test_with_runtime(test_config(), controller.clone(), |weak| {
-            let rt = Arc::new(TokioMultiThreadRuntime::new(weak));
+            let rt = Arc::new(TokioMultiThreadRuntime::for_test(weak));
             slot_clone.set(rt.clone()).ok();
             rt
         });

@@ -73,6 +73,12 @@ pub enum ReadAhead {
 /// [`RuntimeConfig::multi_thread_tokio`] uses the SDK default; see
 /// [`RuntimeConfig`](RuntimeConfig#http-transport).
 ///
+/// The configuration's `sleep_impl` also drives the transfer manager's retry
+/// backoff and the deadline after which it cancels and reissues a slow download
+/// request. With none set, the transfer manager uses a Tokio sleep and installs
+/// it on the S3 client it builds, except on `wasm32-unknown-unknown`, where the
+/// S3 client keeps the SDK's behavior with no sleep configured.
+///
 /// With the `sdk-v1` feature, this also converts from
 /// `aws_sdk_s3::config::Builder` for S3-specific configuration.
 ///
@@ -248,6 +254,22 @@ impl Config {
         }
     }
 
+    /// Sleep for the retry backoff and the download hedge deadline: the
+    /// `sleep_impl` set on the S3 client or its configuration, else
+    /// [`default_sleep`](crate::runtime::default_sleep), which is also the
+    /// result once the S3 client source has been taken.
+    ///
+    /// Read before runtime construction so precedence is decided once, as for
+    /// HTTP.
+    pub(crate) fn runtime_sleep(&self) -> aws_sdk_s3::config::SharedAsyncSleep {
+        let configured = match self.s3_client_source.as_ref() {
+            Some(S3ClientSource::Provided(client)) => client.config().sleep_impl(),
+            Some(S3ClientSource::FromConfig(config)) => config.config.sleep_impl(),
+            None => None,
+        };
+        configured.unwrap_or_else(crate::runtime::default_sleep)
+    }
+
     /// Consume the S3 client source, returning it.
     pub(crate) fn take_s3_client_source(&mut self) -> S3ClientSource {
         self.s3_client_source
@@ -392,6 +414,10 @@ impl Builder {
     /// The transfer manager preserves a configured HTTP client. With no
     /// configured HTTP, managed execution installs its default transport;
     /// caller-runtime execution uses the SDK default.
+    ///
+    /// The configuration's `sleep_impl` also drives the transfer manager's
+    /// retry backoff and the deadline after which it cancels and reissues a
+    /// slow download request; see [`S3ClientConfig`].
     ///
     /// Required: [`build`](Self::build) fails without it.
     pub fn s3_config(mut self, config: impl Into<S3ClientConfig>) -> Self {

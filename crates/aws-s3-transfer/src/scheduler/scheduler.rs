@@ -1370,7 +1370,7 @@ mod tests {
             .build()
             .expect("valid config");
         let handle = Handle::new_for_test_with_runtime(config, controller.clone(), |weak| {
-            Arc::new(crate::runtime::TokioMultiThreadRuntime::new(weak))
+            Arc::new(crate::runtime::TokioMultiThreadRuntime::for_test(weak))
         });
         let id = TransferId {
             id: 1,
@@ -1977,7 +1977,7 @@ mod tests {
                 controller.clone(),
                 move |weak| match runtime {
                     TestRuntime::Tokio => {
-                        Arc::new(crate::runtime::TokioMultiThreadRuntime::new(weak))
+                        Arc::new(crate::runtime::TokioMultiThreadRuntime::for_test(weak))
                             as Arc<dyn crate::runtime::ExecutionRuntime>
                     }
                     TestRuntime::Managed { threads } => {

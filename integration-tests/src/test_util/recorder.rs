@@ -8,9 +8,12 @@
 use std::sync::{Arc, Mutex};
 
 use aws_s3_transfer::types::ChecksumAlgorithm;
-use aws_sdk_s3::config::interceptors::BeforeTransmitInterceptorContextRef;
+use aws_sdk_s3::config::interceptors::{
+    BeforeTransmitInterceptorContextRef, FinalizerInterceptorContextRef,
+};
 use aws_sdk_s3::config::{ConfigBag, Intercept, RuntimeComponents};
 use aws_smithy_runtime_api::client::orchestrator::Metadata;
+use aws_smithy_types::config_bag::{Storable, StoreReplace};
 
 /// One request attempt the S3 client sent.
 #[derive(Debug, Clone)]
@@ -21,6 +24,30 @@ pub(crate) struct RecordedAttempt {
     /// header or as an aws-chunked trailer named by `x-amz-trailer`. `None` when it carried no
     /// checksum.
     pub(crate) checksum: Option<ChecksumAlgorithm>,
+    /// The `partNumber` query parameter of the request URI, if any.
+    pub(crate) part_number: Option<u32>,
+    /// The HTTP status of the attempt's response. `None` when the attempt got no response, or has
+    /// not finished.
+    pub(crate) status: Option<u16>,
+}
+
+/// The index in [`OperationRecorder::seen`] of the current attempt, kept in the operation's config
+/// bag from `read_before_transmit` until `read_after_attempt` records the attempt's status.
+#[derive(Debug, Clone, Copy)]
+struct AttemptIndex(usize);
+
+impl Storable for AttemptIndex {
+    type Storer = StoreReplace<Self>;
+}
+
+/// The `partNumber` query parameter of `uri`, if it has one that parses.
+fn part_number(uri: &str) -> Option<u32> {
+    let (_, query) = uri.split_once('?')?;
+    query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("partNumber="))?
+        .parse()
+        .ok()
 }
 
 /// The checksum algorithm whose value `headers` carry or name as a trailer.
@@ -79,10 +106,32 @@ impl Intercept for OperationRecorder {
         cfg: &mut ConfigBag,
     ) -> Result<(), aws_sdk_s3::error::BoxError> {
         if let Some(metadata) = cfg.load::<Metadata>() {
-            self.seen.lock().unwrap().push(RecordedAttempt {
+            let mut seen = self.seen.lock().unwrap();
+            seen.push(RecordedAttempt {
                 operation: metadata.name().to_string(),
                 checksum: sent_checksum(context.request().headers()),
+                part_number: part_number(context.request().uri()),
+                status: None,
             });
+            let index = AttemptIndex(seen.len() - 1);
+            drop(seen);
+            cfg.interceptor_state().store_put(index);
+        }
+        Ok(())
+    }
+
+    // Runs once per attempt, after it finishes. The index is cleared so that an attempt that fails
+    // before it is transmitted does not overwrite the status of the one before it.
+    fn read_after_attempt(
+        &self,
+        context: &FinalizerInterceptorContextRef<'_>,
+        _rc: &RuntimeComponents,
+        cfg: &mut ConfigBag,
+    ) -> Result<(), aws_sdk_s3::error::BoxError> {
+        if let Some(&AttemptIndex(index)) = cfg.load::<AttemptIndex>() {
+            cfg.interceptor_state().unset::<AttemptIndex>();
+            self.seen.lock().unwrap()[index].status =
+                context.response().map(|r| r.status().as_u16());
         }
         Ok(())
     }

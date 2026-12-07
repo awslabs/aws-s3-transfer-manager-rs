@@ -145,6 +145,23 @@ Native connection reuse can borrow peer connections. Client selection does not
 guarantee request-body polling on the selected partition. Explicit native client
 lookup remains available independently of aggregate routing.
 
+## Sleep precedence
+
+`Config::runtime_sleep` resolves the sleep behind TM's retry backoff and
+download hedge deadline. A `sleep_impl` set on the S3 configuration wins;
+otherwise TM uses a Tokio sleep, registered with the Tokio runtime current when
+a timer is armed and following that runtime's clock. The sleep is resolved
+before runtime construction, as HTTP precedence is, and every execution choice
+carries it in `RuntimeComponents`. TM installs the resolved sleep on the S3
+client it builds, so the SDK's timers and TM's run on one sleep. The exception
+is `wasm32-unknown-unknown` with no sleep configured. TM does not enable the
+SDK's Tokio sleep there, so it leaves the S3 client's sleep as the SDK resolves
+it, as before: with retry, timeouts or stalled-stream protection enabled, the
+SDK rejects the configuration when the client is built, with a panic naming
+the missing sleep, rather than the client panicking at its first timer outside
+a Tokio time driver. Clock reads, such as hedge latency samples, are not taken
+from the sleep.
+
 ## File-I/O placement
 
 `RuntimeComponents::direct_io` controls reads and writes performed by transfer

@@ -28,6 +28,7 @@ use super::{ExecutionRuntime, RuntimeComponents, RuntimeHttpOptions, ScheduledWo
 use crate::runtime::sync::SubmissionGuard;
 use crate::scheduler::Scheduler;
 use crate::transfer::{TransferId, WorkOutcome};
+use aws_sdk_s3::config::SharedAsyncSleep;
 
 /// DNS resolver that shuffles returned IPs to distribute connections across
 /// S3 fleet addresses. Wraps any [`ResolveDns`] implementation.
@@ -283,12 +284,13 @@ impl std::fmt::Debug for ManagedExecution {
 pub(crate) fn prepare_components(
     owner: &ManagedRuntime,
     http: Option<RuntimeHttpOptions>,
+    sleep_impl: SharedAsyncSleep,
 ) -> Result<RuntimeComponents, BoxError> {
     let http_client = match http {
         Some(options) => Some(build_http_client(owner.handle(), &options)?),
         None => None,
     };
-    Ok(RuntimeComponents::managed(http_client))
+    Ok(RuntimeComponents::managed(http_client, sleep_impl))
 }
 
 impl ManagedExecution {
@@ -329,7 +331,8 @@ impl ManagedExecution {
             .pin_threads(false)
             .build()
             .unwrap();
-        let components = prepare_components(&owner, None).unwrap();
+        let components =
+            prepare_components(&owner, None, crate::runtime::test_util::tokio_sleep()).unwrap();
         Self::new(handle, owner, components)
     }
 }
@@ -506,7 +509,11 @@ mod tests {
             .build()
             .unwrap();
         let partition = owner.handle().partitions()[0].clone();
-        let execution = ManagedExecution::new(Weak::new(), owner, RuntimeComponents::default());
+        let execution = ManagedExecution::new(
+            Weak::new(),
+            owner,
+            RuntimeComponents::managed(None, crate::runtime::test_util::tokio_sleep()),
+        );
         let (tx, rx) = std::sync::mpsc::channel();
         let finished = Completion(tx);
         let task = partition.spawn(async move {

@@ -17,6 +17,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use aws_sdk_s3::config::retry::{RetryPartition, TokenBucket};
+use aws_sdk_s3::config::{AsyncSleep, SharedAsyncSleep};
 
 use crate::error::{Error, ErrorKind};
 pub(crate) use crate::metrics::latency::GuardError;
@@ -134,9 +135,10 @@ pub(crate) enum RetryDecision {
 /// `classify` decides per failure; the loop owns the
 /// schedule, selecting the [`Backoff`] by decision — [`RetryDecision::Retry`]
 /// uses the fast transient base, [`RetryDecision::RetryThrottle`] the hard
-/// throttle base — and sleeps a full-jittered delay keyed on the 0-based retry
-/// index. Both retry decisions share [`MAX_ATTEMPTS`]; on [`RetryDecision::NoRetry`]
-/// or after the last attempt it returns the error via [`into_error`].
+/// throttle base — and awaits `sleep_impl` for a full-jittered delay keyed on
+/// the 0-based retry index. Both retry decisions share [`MAX_ATTEMPTS`]; on
+/// [`RetryDecision::NoRetry`] or after the last attempt it returns the error via
+/// [`into_error`].
 ///
 /// The one-time hedge (the first [`GuardError::DeadlineExceeded`]) does not
 /// consume an attempt: a genuine failure gets the full [`MAX_ATTEMPTS`] whether
@@ -145,6 +147,7 @@ pub(crate) enum RetryDecision {
 /// (hedge-once), bounding it to [`MAX_ATTEMPTS`] + 1 iterations.
 pub(crate) async fn retry<T, F, Fut>(
     metrics: &mut RequestMetrics,
+    sleep_impl: &SharedAsyncSleep,
     classify: impl Fn(&GuardError<Error>) -> RetryDecision,
     mut build: F,
 ) -> Result<T, Error>
@@ -221,9 +224,7 @@ where
                         "retrying operation"
                     );
                 }
-                // The backoff sleep binds to tokio directly rather than the
-                // runtime's `AsyncSleep`, so the loop requires a tokio reactor.
-                tokio::time::sleep(delay).await;
+                sleep_impl.sleep(delay).await;
                 if is_hedge {
                     hedged = true;
                 }
@@ -445,6 +446,7 @@ pub(crate) fn tightened_ssp() -> aws_sdk_s3::config::StalledStreamProtectionConf
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::test_util::{block_on, tokio_sleep, RecordingSleep};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Classifier for the loop tests: retry a `DeadlineExceeded` or an `IOError`
@@ -459,13 +461,42 @@ mod tests {
 
     // --- retry loop (pure; no deadline — timing is composed by callers) -----
 
+    #[test]
+    fn backoff_awaits_sleep_impl_for_each_selected_delay() {
+        // Two retryable failures, then success, with no Tokio runtime: each
+        // backoff is one request to the injected sleep, for the delay the
+        // metrics record, and the loop arms no other timer.
+        let attempts = AtomicUsize::new(0);
+        let mut metrics = RequestMetrics::default();
+        let sleep = RecordingSleep::default();
+        let result = block_on(retry(
+            &mut metrics,
+            &sleep.as_shared_sleep(),
+            classify_test,
+            |_| {
+                let n = attempts.fetch_add(1, Ordering::Relaxed);
+                async move {
+                    if n < 2 {
+                        return Err(GuardError::Inner(Error::new(ErrorKind::IOError, "reset")));
+                    }
+                    Ok::<_, GuardError<Error>>(42)
+                }
+            },
+        ));
+        assert_eq!(result.unwrap(), 42);
+        let requested = sleep.requested();
+        assert_eq!(requested.len(), 2);
+        assert_eq!(metrics.retry_reissues, 2);
+        assert_eq!(requested.iter().sum::<Duration>(), metrics.backoff_duration);
+    }
+
     #[cfg_attr(miri, ignore)]
     #[tokio::test(start_paused = true)]
     async fn retries_then_succeeds() {
         // First attempt fails retryably (IOError), second succeeds.
         let attempts = AtomicUsize::new(0);
         let mut metrics = RequestMetrics::default();
-        let result = retry(&mut metrics, classify_test, |_| {
+        let result = retry(&mut metrics, &tokio_sleep(), classify_test, |_| {
             let n = attempts.fetch_add(1, Ordering::Relaxed);
             async move {
                 if n == 0 {
@@ -495,7 +526,7 @@ mod tests {
         // `allow_hedge` is cleared; this build ignores the flag to drive the loop.)
         let attempts = AtomicUsize::new(0);
         let mut metrics = RequestMetrics::default();
-        let result: Result<(), _> = retry(&mut metrics, classify_test, |_| {
+        let result: Result<(), _> = retry(&mut metrics, &tokio_sleep(), classify_test, |_| {
             attempts.fetch_add(1, Ordering::Relaxed);
             async { Err::<(), _>(GuardError::DeadlineExceeded(Duration::from_millis(200))) }
         })
@@ -518,15 +549,16 @@ mod tests {
         // untimed. Record the flag each attempt.
         let flags = std::sync::Mutex::new(Vec::new());
         let mut metrics = RequestMetrics::default();
-        let result: Result<(), _> = retry(&mut metrics, classify_test, |allow_hedge| {
-            flags.lock().unwrap().push(allow_hedge);
-            // Every call trips the deadline, so after the first (free) hedge the
-            // loop must clear the flag. The free hedge does not consume an attempt,
-            // so the loop runs MAX_ATTEMPTS + 1 times: one hedge + MAX_ATTEMPTS
-            // untimed attempts.
-            async { Err::<(), _>(GuardError::DeadlineExceeded(Duration::from_millis(200))) }
-        })
-        .await;
+        let result: Result<(), _> =
+            retry(&mut metrics, &tokio_sleep(), classify_test, |allow_hedge| {
+                flags.lock().unwrap().push(allow_hedge);
+                // Every call trips the deadline, so after the first (free) hedge the
+                // loop must clear the flag. The free hedge does not consume an attempt,
+                // so the loop runs MAX_ATTEMPTS + 1 times: one hedge + MAX_ATTEMPTS
+                // untimed attempts.
+                async { Err::<(), _>(GuardError::DeadlineExceeded(Duration::from_millis(200))) }
+            })
+            .await;
 
         assert!(result.is_err());
         assert_eq!(
@@ -548,18 +580,19 @@ mod tests {
         let flags = std::sync::Mutex::new(Vec::new());
         let attempts = AtomicUsize::new(0);
         let mut metrics = RequestMetrics::default();
-        let result: Result<(), _> = retry(&mut metrics, classify_test, |allow_hedge| {
-            flags.lock().unwrap().push(allow_hedge);
-            let n = attempts.fetch_add(1, Ordering::Relaxed);
-            async move {
-                // Two inner IO errors (not hedges), then succeed.
-                if n < 2 {
-                    return Err(GuardError::Inner(Error::new(ErrorKind::IOError, "reset")));
+        let result: Result<(), _> =
+            retry(&mut metrics, &tokio_sleep(), classify_test, |allow_hedge| {
+                flags.lock().unwrap().push(allow_hedge);
+                let n = attempts.fetch_add(1, Ordering::Relaxed);
+                async move {
+                    // Two inner IO errors (not hedges), then succeed.
+                    if n < 2 {
+                        return Err(GuardError::Inner(Error::new(ErrorKind::IOError, "reset")));
+                    }
+                    Ok::<(), GuardError<Error>>(())
                 }
-                Ok::<(), GuardError<Error>>(())
-            }
-        })
-        .await;
+            })
+            .await;
 
         assert!(result.is_ok());
         assert_eq!(
@@ -581,7 +614,7 @@ mod tests {
         // genuine retries after the free hedge, succeeding on the last one.
         let attempts = AtomicUsize::new(0);
         let mut metrics = RequestMetrics::default();
-        let result = retry(&mut metrics, classify_test, |allow_hedge| {
+        let result = retry(&mut metrics, &tokio_sleep(), classify_test, |allow_hedge| {
             let n = attempts.fetch_add(1, Ordering::Relaxed);
             async move {
                 // Call 0: the one-time hedge (deadline exceedance), free.
@@ -621,7 +654,7 @@ mod tests {
     async fn exhausts_attempts_on_persistent_retryable_error() {
         let attempts = AtomicUsize::new(0);
         let mut metrics = RequestMetrics::default();
-        let result: Result<(), _> = retry(&mut metrics, classify_test, |_| {
+        let result: Result<(), _> = retry(&mut metrics, &tokio_sleep(), classify_test, |_| {
             attempts.fetch_add(1, Ordering::Relaxed);
             async { Err::<(), _>(GuardError::Inner(Error::new(ErrorKind::IOError, "reset"))) }
         })
@@ -638,7 +671,7 @@ mod tests {
     async fn does_not_retry_terminal_inner_error() {
         let attempts = AtomicUsize::new(0);
         let mut metrics = RequestMetrics::default();
-        let result: Result<(), _> = retry(&mut metrics, classify_test, |_| {
+        let result: Result<(), _> = retry(&mut metrics, &tokio_sleep(), classify_test, |_| {
             attempts.fetch_add(1, Ordering::Relaxed);
             async {
                 Err::<(), _>(GuardError::Inner(Error::new(
@@ -678,7 +711,7 @@ mod tests {
         let attempts = AtomicUsize::new(0);
         let start = tokio::time::Instant::now();
         let mut metrics = RequestMetrics::default();
-        let result: Result<(), _> = retry(&mut metrics, classify_throttle, |_| {
+        let result: Result<(), _> = retry(&mut metrics, &tokio_sleep(), classify_throttle, |_| {
             attempts.fetch_add(1, Ordering::Relaxed);
             async { Err::<(), _>(GuardError::Inner(Error::test_service_error("SlowDown"))) }
         })

@@ -150,10 +150,15 @@ impl Handle {
     /// [`new_for_test_with_runtime`](Self::new_for_test_with_runtime).
     #[cfg(test)]
     pub(crate) fn new_for_test(config: crate::Config, concurrency: usize) -> Arc<Self> {
+        let sleep_impl = config.runtime_sleep();
         Self::new_for_test_with_runtime(
             config,
             Arc::new(crate::scheduler::FixedConcurrency::new(concurrency)),
-            |weak| Arc::new(crate::runtime::TokioMultiThreadRuntime::new(weak)),
+            |weak| {
+                Arc::new(crate::runtime::TokioMultiThreadRuntime::new(
+                    weak, sleep_impl,
+                ))
+            },
         )
     }
 
@@ -244,7 +249,13 @@ impl Handle {
             let s3_client = match config.take_s3_client_source() {
                 crate::config::S3ClientSource::Provided(client) => client,
                 crate::config::S3ClientSource::FromConfig(s3_config) => {
-                    aws_sdk_s3::Client::from_conf(s3_config.config)
+                    // A factory runtime may hold the default sleep, so a
+                    // configured sleep is kept as `Client::new` keeps it.
+                    let mut builder = s3_config.config.to_builder();
+                    if s3_config.config.sleep_impl().is_none() {
+                        builder.set_sleep_impl(Some(runtime.components().sleep_impl().clone()));
+                    }
+                    aws_sdk_s3::Client::from_conf(builder.build())
                 }
             };
             Self {
@@ -266,6 +277,37 @@ impl Drop for Handle {
     fn drop(&mut self) {
         self.runtime.shutdown();
     }
+}
+
+/// Whether the transfer manager installs its default sleep on an S3 client it
+/// builds when the S3 configuration sets none.
+///
+/// Not on `wasm32-unknown-unknown`, where this crate does not enable
+/// `aws-sdk-s3`'s `rt-tokio`, so the SDK has no default sleep of its own. There
+/// the S3 client is built as the SDK resolves it, as before the transfer
+/// manager drove its timers from the S3 client's sleep: with retry, timeouts or
+/// stalled-stream protection enabled and no sleep configured,
+/// `aws_sdk_s3::Client::from_conf` panics in `Client::new` with the SDK's
+/// message that a sleep implementation is required. A Tokio sleep installed in
+/// its place would let the client build and then panic at its first timer
+/// outside a Tokio time driver.
+const INSTALL_DEFAULT_SLEEP_ON_S3_CLIENT: bool =
+    !cfg!(all(target_family = "wasm", target_os = "unknown"));
+
+/// The sleep to set on an S3 client the transfer manager builds, or `None` to
+/// leave the client's sleep as the SDK resolves it.
+///
+/// `configured` is whether the S3 configuration sets a `sleep_impl`, and
+/// `runtime_sleep` is the runtime's sleep, which is that configured sleep when
+/// there is one; setting it then re-sets the instance the client's builder
+/// already holds. `install_default` is [`INSTALL_DEFAULT_SLEEP_ON_S3_CLIENT`]
+/// for the target.
+fn s3_client_sleep(
+    configured: bool,
+    runtime_sleep: &aws_sdk_s3::config::SharedAsyncSleep,
+    install_default: bool,
+) -> Option<aws_sdk_s3::config::SharedAsyncSleep> {
+    (configured || install_default).then(|| runtime_sleep.clone())
 }
 
 impl Client {
@@ -353,6 +395,7 @@ impl Client {
         // Runtime HTTP is built only when it will be installed on an S3 client
         // this transfer manager constructs.
         let runtime_http = config.runtime_http(plan.connection_cap);
+        let sleep_impl = config.runtime_sleep();
         log_resource_sizing(&plan, &profile, &connection_cap, runtime_http.is_some());
         // wasm targets have no managed execution; see `Managed`.
         #[cfg(not(target_family = "wasm"))]
@@ -361,8 +404,9 @@ impl Client {
                 let owner = managed
                     .build()
                     .expect("failed to construct transfer manager execution");
-                let components = crate::runtime::prepare_components(&owner, runtime_http)
-                    .expect("failed to construct transfer manager HTTP transport");
+                let components =
+                    crate::runtime::prepare_components(&owner, runtime_http, sleep_impl.clone())
+                        .expect("failed to construct transfer manager HTTP transport");
                 Some((owner, components))
             }
             None => None,
@@ -378,11 +422,12 @@ impl Client {
                 )),
                 None => Arc::new(crate::runtime::TokioMultiThreadRuntime::new(
                     weak_handle.clone(),
+                    sleep_impl,
                 )),
             };
             #[cfg(target_family = "wasm")]
             let runtime: Arc<dyn ExecutionRuntime> = Arc::new(
-                crate::runtime::TokioMultiThreadRuntime::new(weak_handle.clone()),
+                crate::runtime::TokioMultiThreadRuntime::new(weak_handle.clone(), sleep_impl),
             );
 
             let s3_client = match config.take_s3_client_source() {
@@ -393,6 +438,17 @@ impl Client {
                     let mut builder = s3_config.config.to_builder();
                     if let Some(http_client) = runtime.components().http_client() {
                         builder = builder.http_client(http_client.clone());
+                    }
+                    // The runtime holds the configured sleep, or the default when
+                    // none is configured, so one sleep backs both layers' timers,
+                    // except where the default is not installed (see
+                    // `INSTALL_DEFAULT_SLEEP_ON_S3_CLIENT`).
+                    if let Some(sleep) = s3_client_sleep(
+                        s3_config.config.sleep_impl().is_some(),
+                        runtime.components().sleep_impl(),
+                        INSTALL_DEFAULT_SLEEP_ON_S3_CLIENT,
+                    ) {
+                        builder.set_sleep_impl(Some(sleep));
                     }
                     crate::config::user_agent::install(&mut builder, client_features);
                     aws_sdk_s3::Client::from_conf(builder.build())
@@ -665,6 +721,7 @@ fn log_resource_sizing(
 mod tests {
     use super::*;
     use crate::config::RuntimeConfig;
+    use aws_sdk_s3::config::AsyncSleep;
     use aws_smithy_runtime_api::client::http::SharedHttpClient;
 
     fn test_config() -> crate::Config {
@@ -1071,6 +1128,99 @@ mod tests {
             .expect("valid config");
         let client = Client::new(config);
         assert!(runtime_http_client(&client).is_none());
+    }
+
+    /// Builds a client from `mock_s3_config` with `sleep_impl` set on its S3
+    /// configuration.
+    fn client_with_sleep(
+        sleep_impl: Option<aws_sdk_s3::config::SharedAsyncSleep>,
+        runtime: RuntimeConfig,
+    ) -> Client {
+        let mut builder = mock_s3_config().config.to_builder();
+        builder.set_sleep_impl(sleep_impl);
+        Client::new(
+            crate::Config::builder()
+                .s3_config(crate::config::S3ClientConfig::from_sdk_builder(builder))
+                .runtime_config(runtime)
+                .build()
+                .expect("valid config"),
+        )
+    }
+
+    // FIXME: crossbeam-epoch is incompatible with miri (https://github.com/crossbeam-rs/crossbeam/issues/1181)
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn configured_sleep_backs_runtime_timers_and_is_kept_on_built_client() {
+        for runtime in [
+            RuntimeConfig::default(),
+            RuntimeConfig::multi_thread_tokio(),
+        ] {
+            let recording = crate::runtime::test_util::RecordingSleep::default();
+            let client = client_with_sleep(Some(recording.as_shared_sleep()), runtime);
+            // The futures are dropped unpolled: only the request reaches the sleep.
+            drop(
+                client
+                    .handle
+                    .runtime
+                    .components()
+                    .sleep_impl()
+                    .sleep(Duration::from_millis(1)),
+            );
+            drop(
+                client
+                    .handle
+                    .s3_client
+                    .config()
+                    .sleep_impl()
+                    .expect("built client keeps the configured sleep")
+                    .sleep(Duration::from_millis(2)),
+            );
+            assert_eq!(
+                recording.requested(),
+                [Duration::from_millis(1), Duration::from_millis(2)]
+            );
+        }
+    }
+
+    /// A configured sleep is set on the built client on every target. With
+    /// none configured, the default is set only where the target installs it;
+    /// elsewhere the client's sleep is left as the SDK resolves it.
+    ///
+    /// The target's value of `INSTALL_DEFAULT_SLEEP_ON_S3_CLIENT` is not
+    /// checked here: lib tests do not run on `wasm32-unknown-unknown`, and CI
+    /// only builds and lints that target.
+    #[test]
+    fn s3_client_sleep_follows_configuration_and_target() {
+        let sleep = crate::runtime::default_sleep();
+        for install_default in [true, false] {
+            assert!(
+                s3_client_sleep(true, &sleep, install_default).is_some(),
+                "configured sleep is kept (install_default = {install_default})"
+            );
+        }
+        assert!(s3_client_sleep(false, &sleep, true).is_some());
+        assert!(
+            s3_client_sleep(false, &sleep, false).is_none(),
+            "no default is installed where the target has none"
+        );
+    }
+
+    // FIXME: crossbeam-epoch is incompatible with miri (https://github.com/crossbeam-rs/crossbeam/issues/1181)
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn unconfigured_sleep_defaults_to_tokio_and_is_installed_on_built_client() {
+        for runtime in [
+            RuntimeConfig::default(),
+            RuntimeConfig::multi_thread_tokio(),
+        ] {
+            let client = client_with_sleep(None, runtime);
+            let runtime_sleep = format!("{:?}", client.handle.runtime.components().sleep_impl());
+            assert!(runtime_sleep.contains("TokioSleep"), "{runtime_sleep}");
+            assert!(
+                client.handle.s3_client.config().sleep_impl().is_some(),
+                "built client receives the runtime's sleep"
+            );
+        }
     }
 
     // FIXME: crossbeam-epoch is incompatible with miri (https://github.com/crossbeam-rs/crossbeam/issues/1181)
