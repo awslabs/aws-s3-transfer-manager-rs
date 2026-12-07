@@ -1096,6 +1096,83 @@ async fn a_link_created_after_the_scan_read_its_directory_marks_the_plan_incompl
     );
 }
 
+// `photos` is a file that the file link `p.txt` reaches, and the bucket wants a directory there.
+// Whether the walk or the link scan ends first, the download of `photos/a.jpg` fails. An aborting
+// run stops at that failure, so the run fails and sends no later delete.
+#[cfg(unix)]
+#[cfg_attr(miri, ignore)]
+#[tokio::test]
+async fn an_aborting_run_stops_at_a_download_held_behind_a_kept_delete() {
+    const WHEN: i64 = 1_600_000_000;
+    let mut failures = Vec::new();
+    for scan_first in [true, false] {
+        let order = if scan_first {
+            "scan first"
+        } else {
+            "walk first"
+        };
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().canonicalize().expect("canonical root");
+        stamp_hello(&root.join("photos"), WHEN);
+        std::os::unix::fs::symlink("photos", root.join("p.txt")).expect("p.txt -> photos");
+        std::fs::write(root.join("zzz-stale.txt"), b"x").expect("a local-only file");
+        let (t, ctx, rx) = downloading_into_with(
+            &root,
+            a_bucket_to_download(&["p.txt", "photos/a.jpg"], WHEN),
+            DeleteMode::On,
+            Arc::new(DeleteFromLocalTree::new(&root)),
+            Walker::builder().follow_symlinks(true).build(),
+            FailedTransferPolicy::Abort,
+        );
+        if scan_first {
+            while !t
+                .inner
+                .state
+                .lock()
+                .link_scan
+                .as_ref()
+                .is_some_and(|scan| scan.is_done())
+            {
+                let PollWork::Ready { io: mut work, .. } = t.poll_work() else {
+                    panic!("the first work a run hands out is its link scan");
+                };
+                t.execute(&mut work).await;
+            }
+        } else {
+            // The deletes of `photos` and `zzz-stale.txt` wait for the scan, and the download of
+            // `photos/a.jpg` waits behind the removal of `photos`. The scan then records the name
+            // `photos`, so the delete of `photos` stays.
+            let mut scan = drive_holding_the_scan(&t).await;
+            let held = t.inner.state.lock().snapshot();
+            assert_eq!(
+                (held.deletes_waiting, held.transfers_held),
+                (2, 1),
+                "{order}: the run did not reach the state this case needs"
+            );
+            t.execute(&mut scan).await;
+        }
+        run_managed(&t, &ctx, rx).await;
+        let snapshot = t.inner.state.lock().snapshot();
+        if snapshot.transfer_failures != 1 {
+            failures.push(format!(
+                "{order}: {} transfer failures, want 1",
+                snapshot.transfer_failures
+            ));
+        }
+        if !ctx.is_failed() {
+            failures.push(format!(
+                "{order}: an aborting run with a failed download did not fail"
+            ));
+        }
+        if !root.join("zzz-stale.txt").exists() {
+            failures.push(format!(
+                "{order}: an aborting run removed a file after a download had failed"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
 // More link names than the bound. The run cannot tell which deletes are safe, so it keeps every one
 // of them. The walk has a bound of its own for the links it follows while the scan reads. Either
 // bound keeps the file here. `the_link_scan_gives_up_past_its_bound` tests the scan's bound alone.
@@ -1383,6 +1460,7 @@ async fn through_a_destination_link(
         delete_mode,
         deleter,
         Walker::builder().build(),
+        FailedTransferPolicy::Continue,
     );
     run_managed(&t, &ctx, rx).await;
     let escaped = std::fs::read_dir(outside.path())

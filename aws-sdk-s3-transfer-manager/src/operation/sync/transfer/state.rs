@@ -364,20 +364,6 @@ impl<S: KeyStream, D: KeyStream> Transfers<S, D> {
         }
     }
 
-    // The deleter refused `blocker`. It still stands on each held transfer's path, so each would fail
-    // on it. The run records each one as a failure. A link never blocks here, because the merge
-    // holds every key under a link the walk did not follow.
-    pub(super) fn fail_held(&mut self, blocker: &str) {
-        for (pairing, _) in self.held.remove(blocker).unwrap_or_default() {
-            let error = crate::error::Error::new(
-                crate::error::ErrorKind::IOError,
-                format!("`{blocker}` stands on its path, and the run could not remove it"),
-            );
-            self.failures
-                .record(FailedSyncKey::new(pairing.key(), error));
-        }
-    }
-
     pub(super) fn is_holding(&self) -> bool {
         !self.held.is_empty()
     }
@@ -632,6 +618,20 @@ impl<S: KeyStream, D: KeyStream> State<S, D> {
         );
     }
 
+    // `blocker` stays on disk, because the deleter refused to remove it or the run kept it. Each
+    // transfer held behind `blocker` would fail on it, so the run records a transfer failure for
+    // each one. Under `Abort`, the first failure stops the run. `blocker` is never a link, because
+    // the merge holds every key under a link that the walk did not follow.
+    pub(super) fn fail_held(&mut self, blocker: &str, policy: &FailedTransferPolicy) {
+        for (pairing, _) in self.transfers.held.remove(blocker).unwrap_or_default() {
+            let error = crate::error::Error::new(
+                crate::error::ErrorKind::IOError,
+                format!("`{blocker}` stands on its path, and the run could not remove it"),
+            );
+            self.fail_transfer(FailedSyncKey::new(pairing.key(), error), policy);
+        }
+    }
+
     // Record a key the destination refused to remove. Under `Abort`, the first failure stops the
     // run.
     pub(super) fn fail_delete(&mut self, failure: FailedSyncKey, policy: &FailedTransferPolicy) {
@@ -695,7 +695,7 @@ impl<S: KeyStream, D: KeyStream> State<S, D> {
     // deletes. A delete under a name the scan or the walk found stays, because a kept key may name
     // the same file through a link. The run reports each kept key as
     // `skipped-unknown`, and it fails each download held behind one, as for a refused removal.
-    pub(super) fn settle_link_scan(&mut self) {
+    pub(super) fn settle_link_scan(&mut self, policy: &FailedTransferPolicy) {
         let Some(walk) = self.merge.walk.as_mut() else {
             return;
         };
@@ -722,13 +722,13 @@ impl<S: KeyStream, D: KeyStream> State<S, D> {
         if kept.is_empty() {
             return;
         }
-        self.keep_deletes(&kept);
+        self.keep_deletes(&kept, policy);
     }
 
     // Keep these decided deletes, because a link may stand where the delete would act. The run
     // reports each kept key as `skipped-unknown`, and it fails each download held behind one, as for
     // a refused removal.
-    pub(super) fn keep_deletes(&mut self, kept: &[String]) {
+    pub(super) fn keep_deletes(&mut self, kept: &[String], policy: &FailedTransferPolicy) {
         if kept.is_empty() {
             return;
         }
@@ -738,7 +738,7 @@ impl<S: KeyStream, D: KeyStream> State<S, D> {
         self.mark_plan_incomplete();
         self.deletes.settle(kept);
         for key in kept {
-            self.transfers.fail_held(key);
+            self.fail_held(key, policy);
         }
     }
 

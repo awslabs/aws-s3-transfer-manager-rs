@@ -547,6 +547,7 @@ async fn downloads_behind_a_refused_removal_fail_without_writing() {
         DeleteMode::On,
         deleter,
         Walker::builder().build(),
+        FailedTransferPolicy::Continue,
     );
 
     run_managed(&t, &ctx, rx).await;

@@ -16,7 +16,8 @@
 //                     in a folder the scan cannot list, and a link the walk finds after the scan
 //                     but before a delete goes out.
 //   root_via_link     a root spelled through a link and `..`.
-//   held_download     a kept delete fails a held download under the aborting policy.
+//   held_download     a kept delete fails a held download under the aborting policy. Sync
+//                     stops the run there, so this scenario's rule holds without "fix".
 //   cost              the cost of the scan's queue, and of the lstat in poll_work.
 // SyncLinkMerge.qnt covers what a link at a key's own name counts as.
 //
@@ -197,8 +198,8 @@ module SyncLinkDeletes {
     val kept = if (h._4) dels.waiting else dels.waiting.intersect(CoveredBy(heldNames))
     // held_download: fail_held records a failure for each held download.
     val fails = kept.intersect(tree.heldBehind) != Set()
-    // held_download with "fix": the failure goes through keep_or_stop, so Abort stops the run.
-    val stops = fails and In("held_download") and Fix
+    // The failure goes through keep_or_stop, so Abort stops the run.
+    val stops = fails
     all {
       not(runState.done),
       SettleReady,

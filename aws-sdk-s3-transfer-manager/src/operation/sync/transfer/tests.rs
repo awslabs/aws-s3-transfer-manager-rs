@@ -111,6 +111,7 @@ fn downloading_into_walking(
         delete_mode,
         Arc::new(DeleteFromLocalTree::new(local)),
         walker,
+        FailedTransferPolicy::Continue,
     )
 }
 
@@ -120,6 +121,7 @@ fn downloading_into_with(
     delete_mode: DeleteMode,
     deleter: Arc<dyn DeleteKeys>,
     walker: Walker,
+    failure_policy: FailedTransferPolicy,
 ) -> (
     SyncTransfer<S3Walk, crate::operation::sync::walk::LocalDestination>,
     TransferContext,
@@ -152,7 +154,7 @@ fn downloading_into_with(
         RunSettings {
             max_children: 4,
             delete_mode,
-            failure_policy: FailedTransferPolicy::Continue,
+            failure_policy,
         },
     );
     (transfer, ctx, rx)

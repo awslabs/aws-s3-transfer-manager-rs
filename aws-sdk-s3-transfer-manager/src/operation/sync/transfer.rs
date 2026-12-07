@@ -192,7 +192,7 @@ where
 
     pub(crate) fn poll_work(&self) -> PollWork {
         let mut state = self.inner.state.lock();
-        state.settle_link_scan();
+        state.settle_link_scan(&self.inner.failure_policy);
 
         // Check for stop between phases. A failed spawn can stop the run before the delete phase
         // starts.
@@ -519,7 +519,7 @@ where
         if !kept.is_empty() {
             let mut state = self.inner.state.lock();
             state.deletes.record_response(kept.len(), 0);
-            state.keep_deletes(&kept);
+            state.keep_deletes(&kept, &self.inner.failure_policy);
         }
 
         let sent = keys.len();
@@ -543,7 +543,7 @@ where
                 Ok(_) => state.transfers.release(key),
                 Err(failure) => {
                     state.fail_delete(failure, &self.inner.failure_policy);
-                    state.transfers.fail_held(key);
+                    state.fail_held(key, &self.inner.failure_policy);
                 }
             }
         }
