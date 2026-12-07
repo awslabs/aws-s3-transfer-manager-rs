@@ -263,6 +263,33 @@ async fn a_second_excluded_link_keeps_the_keys_under_the_first() {
     );
 }
 
+// An unfollowed link, then a link the filter excludes. Skipping past the excluded link must not
+// release the hold of the unfollowed one before the bucket's `photos/y.jpg` pairs.
+#[cfg(unix)]
+#[cfg_attr(miri, ignore)]
+#[tokio::test]
+async fn an_excluded_link_after_an_unfollowed_one_keeps_its_hold() {
+    use crate::io::key::filter::{KeyFilter, Rule};
+
+    let real = tempfile::tempdir().expect("real photos dir");
+    std::fs::write(real.path().join("y.jpg"), b"x").expect("y.jpg");
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let root = dir.path().canonicalize().expect("canonical root");
+    std::os::unix::fs::symlink(real.path(), root.join("photos")).expect("photos");
+    std::os::unix::fs::symlink(real.path(), root.join("videos")).expect("videos");
+    let (client, deleted) = listing_and_recording_deletes(&["photos/y.jpg"], 1);
+    let walker = Walker::builder()
+        .filter(Arc::new(KeyFilter::new(vec![Rule::exclude("videos")])))
+        .build();
+    let (t, _ctx) = upload_run(&root, client, walker);
+    drive(&t).await;
+    let sent = deleted.lock().clone();
+    assert!(
+        sent.is_empty(),
+        "DeleteObjects was sent for a key under an unfollowed link: {sent:?}"
+    );
+}
+
 #[cfg(unix)]
 #[cfg_attr(miri, ignore)]
 #[tokio::test]
