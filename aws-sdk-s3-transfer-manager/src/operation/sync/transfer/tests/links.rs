@@ -1339,6 +1339,46 @@ async fn delete_mode_keeps_the_pipe_and_the_socket_a_followed_link_reaches() {
     );
 }
 
+// A directory the run can pass through and cannot list, with mode 0o100, as shared home
+// directories often are. The scan cannot read `locked`, so it never sees `locked/link`, which
+// points at `real`. The bucket's `locked/link/x.txt` resolves to `real/x.txt` on this disk, and the
+// run holds that key as unknown, so it can never write the file back. Delete mode must keep it.
+#[cfg(unix)]
+#[cfg_attr(miri, ignore)]
+#[tokio::test]
+async fn a_link_in_a_directory_nobody_can_list_keeps_its_target() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path().canonicalize().expect("canonical root");
+    std::fs::create_dir(root.join("real")).expect("real");
+    std::fs::write(root.join("real/x.txt"), b"hello").expect("x.txt");
+    let locked = root.join("locked");
+    std::fs::create_dir(&locked).expect("locked");
+    std::os::unix::fs::symlink("../real", locked.join("link")).expect("locked/link -> ../real");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o100)).expect("chmod");
+    let listable = std::fs::read_dir(&locked).is_ok();
+    let reachable = std::fs::metadata(root.join("locked/link/x.txt")).is_ok();
+    if listable || !reachable {
+        // A user the mode does not bind, such as root, never meets the state under test.
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        return;
+    }
+    let (t, ctx, rx) = downloading_into_walking(
+        &root,
+        a_bucket_to_download(&["locked/link/x.txt"], 1_600_000_000),
+        DeleteMode::On,
+        Walker::builder().follow_symlinks(true).build(),
+    );
+    run_managed(&t, &ctx, rx).await;
+    let kept = root.join("real/x.txt").exists();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    assert!(
+        kept,
+        "delete mode removed real/x.txt, the file the bucket's locked/link/x.txt names"
+    );
+}
+
 // More link names than the bound. The run cannot tell which deletes are safe, so it keeps every one
 // of them. The walk has a bound of its own for the links it follows while the scan reads. Either
 // bound keeps the file here. `the_link_scan_gives_up_past_its_bound` tests the scan's bound alone.

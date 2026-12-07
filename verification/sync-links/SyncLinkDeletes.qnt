@@ -362,15 +362,14 @@ module SyncLinkDeletes {
   }
 
   // transfer.rs execute_scan and links.rs LinkScan::advance. One item reads some links, in any
-  // order, and records the names of the links it follows. Past the bound, the scan gives up. In
-  // unrecorded_links without "fix", the scan skips a folder it cannot list. With "fix", the scan
-  // gives up at that folder, as past the bound.
+  // order, and records the names of the links it follows. Past the bound, the scan gives up. The
+  // scan also gives up at a folder it cannot list, as past the bound.
   action ScanAdvance = {
     // Each item reads at least one link, so the scan ends.
     nondet s = ScanSees.exclude(scan.scanRead).powerset().filter(s => s == Set() implies ScanSees == Set()).oneOf()
     val r = scan.scanRead.union(s)
     val ns = scan.scanNames.union(NamesOf(s.filter(l => Recorded(l))))
-    val locked = Fix and In("unrecorded_links") and s.exists(l => tree.kind.get(l) == "locked")
+    val locked = s.exists(l => tree.kind.get(l) == "locked")
     val over = ns.size() > Bound or locked
     all {
       scan.scanIn == "item",

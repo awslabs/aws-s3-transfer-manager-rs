@@ -875,7 +875,8 @@ impl FsWalk {
     // Read up to `budget` directories of a links-only walk in native order, and record the links
     // they hold. Return true once the walk has read the whole tree. A links-only walk yields no
     // entries, so `next` would read the whole tree in one call. This bounds one call to a batch
-    // of directories. A directory the walk cannot read is skipped, and its error is dropped.
+    // of directories. A directory the walk cannot open is skipped, and `take_unopened` returns
+    // its error.
     //
     // The call does not yield between directories, because the budget already bounds it. On the
     // transfer manager's current-thread runtimes a yield polls the I/O driver, and that costs
@@ -908,8 +909,12 @@ impl FsWalk {
                 self.done = true;
                 return true;
             };
-            let Ok(result) = self.read_dir(&dir.path, dir.depth, &dir.ancestor_handles) else {
-                continue;
+            let result = match self.read_dir(&dir.path, dir.depth, &dir.ancestor_handles) {
+                Ok(result) => result,
+                Err(err) => {
+                    self.pending_errors.push_back(err);
+                    continue;
+                }
             };
             self.followed.extend(result.followed);
             let Cursor::Breadth { pending_dirs, .. } = &mut self.cursor else {
@@ -1032,6 +1037,11 @@ impl FsWalk {
     // Take the links the last call followed. A second take before the next call returns none.
     pub(crate) fn take_followed(&mut self) -> Vec<FollowedLink> {
         std::mem::take(&mut self.followed)
+    }
+
+    // Take the errors of the directories the last `read_dirs` call could not open.
+    pub(crate) fn take_unopened(&mut self) -> Vec<WalkError> {
+        self.pending_errors.drain(..).collect()
     }
 
     fn read_dir(

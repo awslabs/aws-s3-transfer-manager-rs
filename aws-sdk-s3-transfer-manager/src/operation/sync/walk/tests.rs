@@ -1957,7 +1957,10 @@ async fn names_the_walk_finds_past_the_bound_keep_every_waiting_delete() {
 #[cfg(unix)]
 #[tokio::test]
 async fn the_link_scan_gives_up_past_its_bound() {
-    for (links, too_many) in [(ALIASED_NAMES_HELD - 1, false), (ALIASED_NAMES_HELD, true)] {
+    for (links, gave_up) in [
+        (ALIASED_NAMES_HELD - 1, None),
+        (ALIASED_NAMES_HELD, Some(GaveUp::TooManyNames)),
+    ] {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().canonicalize().expect("canonical root");
         std::fs::create_dir(root.join("real")).expect("real");
@@ -1981,8 +1984,8 @@ async fn the_link_scan_gives_up_past_its_bound() {
         while !scan.advance(64).await {}
         // Each link names itself, and all of them name `real` once.
         assert_eq!(
-            scan.too_many,
-            too_many,
+            scan.gave_up,
+            gave_up,
             "{links} links name {} keys",
             links + 1
         );

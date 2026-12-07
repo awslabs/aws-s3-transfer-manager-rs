@@ -24,7 +24,9 @@ use crate::io::key::stream::{
 use crate::io::walk::{FollowedLink, WalkErrorKind};
 
 use links::{contains, insert_sorted, into_name, name_of, Links};
-pub(crate) use links::{key_parents, link_on_path, names_cover, LinkScan, ALIASED_NAMES_HELD};
+pub(crate) use links::{
+    key_parents, link_on_path, names_cover, GaveUp, LinkScan, ALIASED_NAMES_HELD,
+};
 pub(crate) use walker::LocalDestination;
 #[cfg(test)]
 pub(crate) use walker::{LocalAndBucket, Walker};
@@ -540,7 +542,7 @@ impl<S: KeyStream, D: KeyStream> Walk<S, D> {
         else {
             unreachable!("only a walk with a link scan takes one back");
         };
-        if scan.too_many {
+        if scan.gave_up.is_some() {
             self.pass_link_bound();
         }
         if self.past_link_bound {

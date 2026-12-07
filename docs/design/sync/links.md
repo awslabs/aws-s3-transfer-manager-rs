@@ -831,8 +831,10 @@ Preventing that needs every link known before the first delete.
 So on a download with following on and delete mode on, a second walk of the destination starts
 with the run. This *link scan* reads every directory once and records only links. It applies the
 walk's rules: the same filter, the same loop check (D8), and no resolution of an excluded link
-(D2). It turns each link into names the way D4 says. The scan skips a directory it cannot read. The
-walk cannot read that directory either, so no key reaches a file through a link inside it.
+(D2). It turns each link into names the way D4 says. A directory the scan cannot open can still
+let a key resolve through it, as a directory with execute permission and no read permission does.
+A link inside that directory stays unknown, so the scan gives up there, and every local delete
+stays, as past the bound (D5). The run warns and names the directory.
 
 The merge does not wait for the scan. Downloads start as the merge decides them, so the first
 transfer starts as promptly as before (**NFR-Lat-1**). Local deletes wait for the scan.

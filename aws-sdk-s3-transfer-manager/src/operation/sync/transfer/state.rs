@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use crate::io::key::stream::{KeyStream, StreamError};
 use crate::operation::sync::compare::Decision;
 use crate::operation::sync::walk::{
-    key_parents, names_cover, LinkScan, Pairing, Progress, Walk, ALIASED_NAMES_HELD,
+    key_parents, names_cover, GaveUp, LinkScan, Pairing, Progress, Walk, ALIASED_NAMES_HELD,
 };
 use crate::types::FailedTransferPolicy;
 
@@ -703,8 +703,19 @@ impl<S: KeyStream, D: KeyStream> State<S, D> {
             return;
         }
         let scan = self.link_scan.take().expect("a finished scan is in state");
+        let unopened = match &scan.gave_up {
+            Some(GaveUp::Unopened(dir)) => Some(dir.clone()),
+            _ => None,
+        };
         let names = walk.accept_link_scan(scan);
-        if names.is_none() {
+        if let Some(dir) = unopened {
+            tracing::warn!(
+                ?dir,
+                "the link scan could not open a folder, and a link inside it may reach any local \
+                 file, so the run removes no local file; give the run read permission on the \
+                 folder, or exclude it"
+            );
+        } else if names.is_none() {
             tracing::warn!(
                 bound = ALIASED_NAMES_HELD,
                 "the destination holds more link names than the run can track, so the run removes \

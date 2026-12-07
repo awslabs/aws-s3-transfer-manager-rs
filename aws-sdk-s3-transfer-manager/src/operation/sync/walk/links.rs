@@ -172,10 +172,20 @@ pub(crate) struct LinkScan {
     walk: FsWalk,
     namer: LinkNamer,
     pub(super) names: Vec<AliasedName>,
-    // Set once the tree holds more names than the bound. The scan stops there, because one more
-    // name changes nothing: the run holds every local delete either way.
-    pub(super) too_many: bool,
+    // Set once the scan can no longer tell which files the links reach. The scan stops there,
+    // because the run holds every local delete from then on.
+    pub(crate) gave_up: Option<GaveUp>,
     done: bool,
+}
+
+// Why a link scan gave up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GaveUp {
+    // The tree holds more names than the bound. One more name would change nothing.
+    TooManyNames,
+    // The scan could not open this directory, so a link inside it stays unknown. A directory with
+    // execute permission and no read permission still lets a key resolve through it.
+    Unopened(PathBuf),
 }
 
 impl LinkScan {
@@ -184,7 +194,7 @@ impl LinkScan {
             walk: walker.fs_walk(root.to_path_buf(), SortOrder::Native, true),
             namer: LinkNamer::new(root),
             names: Vec::new(),
-            too_many: false,
+            gave_up: None,
             done: false,
         }
     }
@@ -194,14 +204,20 @@ impl LinkScan {
         self.done
     }
 
-    // Read up to `budget` directories. Return true once the scan has read the whole tree. A
-    // directory the scan cannot read costs it nothing: the destination walk cannot read that
-    // directory either, so no key reaches a file through a link inside it.
+    // Read up to `budget` directories. Return true once the scan has read the whole tree, or has
+    // given up.
     pub(crate) async fn advance(&mut self, budget: usize) -> bool {
         if self.done {
             return true;
         }
         self.done = self.walk.read_dirs(budget);
+        if let Some(err) = self.walk.take_unopened().into_iter().next() {
+            let dir = err.path().map(Path::to_path_buf).unwrap_or_default();
+            self.gave_up = Some(GaveUp::Unopened(dir));
+            self.done = true;
+            self.names = Vec::new();
+            return true;
+        }
         let links = self.walk.take_followed();
         self.namer.name(&links, &mut self.names);
         // Many links can reach one target, so the scan counts each name once before it judges the
@@ -211,7 +227,7 @@ impl LinkScan {
                 .sort_unstable_by(|a, b| name_of(a).cmp(name_of(b)));
             self.names.dedup_by(|a, b| name_of(a) == name_of(b));
             if self.names.len() > ALIASED_NAMES_HELD {
-                self.too_many = true;
+                self.gave_up = Some(GaveUp::TooManyNames);
                 self.done = true;
                 self.names = Vec::new();
             }
