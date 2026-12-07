@@ -1379,6 +1379,32 @@ async fn a_link_in_a_directory_nobody_can_list_keeps_its_target() {
     );
 }
 
+// The link scan reads `z/link`, which points at `real`, and ends before the merge reaches `real/`.
+// The walk then holds `real`, so the merge never decides to delete `real/x.txt`.
+#[cfg(unix)]
+#[cfg_attr(miri, ignore)]
+#[tokio::test]
+async fn a_scan_that_ends_first_holds_its_names_before_the_merge_reaches_them() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path().canonicalize().expect("canonical root");
+    std::fs::create_dir(root.join("real")).expect("real");
+    std::fs::write(root.join("real/x.txt"), b"x").expect("x.txt");
+    std::fs::create_dir(root.join("z")).expect("z");
+    std::os::unix::fs::symlink("../real", root.join("z/link")).expect("symlink");
+    let (t, _ctx, _rx) = downloading_into_walking(
+        &root,
+        a_bucket_to_download(&[], 1_600_000_000),
+        DeleteMode::On,
+        Walker::builder().follow_symlinks(true).build(),
+    );
+    drive(&t).await;
+    assert!(
+        root.join("real/x.txt").exists(),
+        "the run removed the file z/link names"
+    );
+    assert_eq!(t.outcome(), RunOutcome::Warned);
+}
+
 // More link names than the bound. The run cannot tell which deletes are safe, so it keeps every one
 // of them. The walk has a bound of its own for the links it follows while the scan reads. Either
 // bound keeps the file here. `the_link_scan_gives_up_past_its_bound` tests the scan's bound alone.
