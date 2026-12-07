@@ -6,7 +6,7 @@
 #                                   (send_before_scan, accept_holds_nothing, count_links, scan_after_merge)
 #                                   With RULE, check only that rule, so the report names it.
 #   check-quint.sh SCENARIO RULE    a scenario of SyncLinkDeletes.qnt without "fix": RULE must break
-#                                   (unrecorded_links, cost). For held_download and root_via_link,
+#                                   (cost). For held_download, root_via_link and unrecorded_links,
 #                                   RULE must hold.
 #   check-quint.sh SCENARIO RULE fix
 #                                   the same scenario with "fix": RULE must hold
@@ -16,10 +16,9 @@
 #                                   one or more broken variants, a rule must break (skip_eagerly,
 #                                   no_hold_unfollowed, no_hold_excluded, resolve_excluded,
 #                                   no_path_check)
-#   check-quint.sh merge own_name RULE [fix]
-#                                   SyncLinkMerge.qnt with links at a key's own name. Without fix,
-#                                   OwnNameAsDesigned must break. With fix, RULE all checks every
-#                                   merge rule and OwnNameAsDesigned: all must hold.
+#   check-quint.sh merge own_name RULE
+#                                   SyncLinkMerge.qnt with links at a key's own name: RULE must
+#                                   hold. RULE all checks every merge rule and OwnNameAsDesigned.
 #
 # Quint's TLC backend does not report deadlock. A run that stops with no step out breaks RunEnds,
 # so scan_after_merge fails on RunEnds.

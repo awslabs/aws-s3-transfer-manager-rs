@@ -11,9 +11,6 @@
 // names. Each link to a folder points at a folder outside the root, and that folder holds the
 // sub-1 file when content[top] is true. Lists start at index 0.
 //
-// Variant "fix" adds the handling that links.md calls for at a key's own name. Without "fix",
-// scenario "own_name" models sync without that handling, and OwnNameAsDesigned breaks.
-//
 // The model leaves out the delete queue and the link scan's timing. Here the scan is done before
 // the merge starts. The model also leaves out a link to a target inside the root, a link to a
 // regular file, refused removals, a removed link changing the disk within the run, names like
@@ -22,11 +19,10 @@
 module SyncLinkMerge {
   const T: int                // how many top-level names the tree has
   const Scenario: str         // "none", or "own_name": what a link at a key's own name counts as
-  const Variants: Set[str]    // the broken variants of the code to apply, or "fix"; Set() for none
+  const Variants: Set[str]    // the broken variants of the code to apply; Set() for none
 
   pure val Tops = 1.to(T)
   pure def Mut(v: str): bool = Variants.contains(v)
-  pure val Fix = Mut("fix")
   pure val Own = Scenario == "own_name"
 
   // What stands at a top-level name in the local folder:
@@ -40,8 +36,6 @@ module SyncLinkMerge {
   //   dangling          a link to nothing
   //   endless           a link into an endless chain of links
   //   enotdir           a link through a file, such as `a.txt/`, which `stat` answers ENOTDIR
-  //   swapped           on an upload, a file that another program swaps for a link to a file
-  //                     outside the root, after the walk read it
   pure val LinkKinds = Set("link", "excl", "case", "loop", "dangling", "endless", "enotdir")
   pure val ReachesNothing = Set("dangling", "endless", "enotdir")
 
@@ -81,7 +75,7 @@ module SyncLinkMerge {
   // and a link that reaches nothing become a walk error. The walk yields a LinkToDirectory entry at
   // a loop's name, and nothing at the name of a link that reaches nothing.
   pure def LocalOf(t: int, k: int -> str, c: int -> bool, f: bool): List[Entry] =
-    if (k.get(t).in(Set("file", "swapped"))) [E(t, 0, "none")]
+    if (k.get(t) == "file") [E(t, 0, "none")]
     else if (k.get(t) == "dir") Kid(t, c)
     else if (k.get(t) == "link") { if (f) [E(t, 0, "linkdir")].concat(Kid(t, c)) else [E(t, 0, "unfollowed")] }
     else if (k.get(t) == "excl") { if (f and Mut("resolve_excluded")) Kid(t, c) else [E(t, 0, "excluded")] }
@@ -122,13 +116,13 @@ module SyncLinkMerge {
     nondet m = (if (Own) Set("default", "no_overwrite") else Set("default")).oneOf()
     // A link that matches only by case is a download risk. On an upload, it is a case clash
     // between two keys, which FR-Fail-8 in the sync design covers. In scenario own_name, the links
-    // at a key's own name are download cases, and the swapped file is an upload case.
+    // at a key's own name are download cases.
     nondet k = setOfMaps(Tops,
       if (w == "download")
         Set("none", "file", "dir", "link", "excl", "case")
           .union(if (Own) Set("loop", "dangling", "endless", "enotdir") else Set())
       else
-        Set("none", "file", "dir", "link", "excl").union(if (Own) Set("swapped") else Set())).oneOf()
+        Set("none", "file", "dir", "link", "excl")).oneOf()
     nondet c = setOfMaps(Tops, Set(false, true))
       .filter(c => Tops.forall(t => not(k.get(t).in(Set("dir", "link", "excl", "case"))) implies not(c.get(t)))).oneOf()
     nondet b = tuples(Tops, Set(0, 1)).powerset().oneOf()
@@ -191,19 +185,14 @@ module SyncLinkMerge {
 
   // A key's local path goes through a link when the key sits under a top-level name that is a link.
   def Through(k: Key): bool = k._2 > 0 and kind.get(k._1).in(LinkKinds)
-  // own_name: another program swapped the key's own name for a link after the walk read it.
-  def SwappedOwn(k: Key): bool = k._2 == 0 and kind.get(k._1) == "swapped"
 
   // operation/sync/transfer.rs link_on_path_of and walk/links.rs link_on_path. Just before each
   // local delete, and with following off before each local read and write, sync calls lstat on
   // each folder of the key's path. A link there skips the act, and the key reports skipped-unknown.
-  // Without "fix", the check leaves out the key's own name. With "fix", the check covers the own
-  // name too before an upload reads.
   def Checked(op: str): bool = not(Mut("no_path_check")) and (op == "delete_local" or not(follow))
   def ActOf(op: str, k: Key): Set[Act] =
     if (op == "none") Set()
     else if (op != "delete_bucket" and Checked(op) and Through(k)) Set()
-    else if (op == "read" and Checked(op) and Fix and SwappedOwn(k)) Set()
     else Set({ op: op, key: k })
 
   // The model keeps only these parts of the comparison. A present source sends, an absent source
@@ -367,7 +356,6 @@ module SyncLinkMerge {
   //   - No-overwrite keeps whatever stands at the name, a loop included.
   //   - With following on, a download replaces a link that reaches nothing, and that link is no
   //     walk failure.
-  //   - With following off, an upload never reads through a link at the key's own name.
   val NoOverwriteKeepsWhatStands =
     (way == "download" and mode == "no_overwrite") implies Tops.forall(t =>
       StandsAtName(t) implies not(acts.contains({ op: "write", key: (t, 0) })))
@@ -375,11 +363,8 @@ module SyncLinkMerge {
     (done and way == "download" and follow) implies Tops.forall(t =>
       (kind.get(t).in(ReachesNothing) and bucket.contains((t, 0)))
         implies (acts.contains({ op: "write", key: (t, 0) }) and not(WalkFailures.contains(t))))
-  val UploadReadsNoSwappedLink =
-    (way == "upload" and not(follow)) implies acts.forall(a => not(a.op == "read" and SwappedOwn(a.key)))
   val OwnNameAsDesigned = and {
     NoOverwriteKeepsWhatStands,
     ReplacesWhatReachesNothing,
-    UploadReadsNoSwappedLink,
   }
 }

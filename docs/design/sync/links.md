@@ -40,7 +40,7 @@ Each case is one way a link could make sync delete or write the wrong file.
 | J | upload | on or off | on | sync deletes a bucket object a link stands for |
 | K | download | on | on or off | sync replaces a link to a drive that is away |
 | L | download | on | on | nobody says whether the filter protects the target |
-| M | download | on | on | sync deletes a file a new link names |
+| M | download | on | on | a link created during the run, which is out of scope |
 | N | download | on | on | a caller cannot tell why sync deleted nothing |
 
 ### A. Upload: a link the walk does not look inside
@@ -666,26 +666,11 @@ nothing. A caller who wants `real` kept excludes `real` too.
 `real/x.txt` and an empty directory `z/`. The bucket has `z/link/x.txt` and has no key under
 `real`. While the run is going, another program creates the link `z/link` that points at `real`.
 
-**What each side yields.** The scan reads `z/` before the link exists, so the scan names nothing.
-The walk reads `z/` after the link exists, so it lists `z/link/x.txt`.
-
-**The risk.** No hold stands on `real`, and the scan has already ended.
-
-| Step | Event | Result |
-|---|---|---|
-| 1 | the scan reads `z/` | no link yet, so the scan names nothing |
-| 2 | the merge decides on `real/x.txt` | the bucket lacks it, so delete it |
-| 3 | another program creates `z/link` | the link now names `real/x.txt` |
-| 4 | the walk follows `z/link` | download `z/link/x.txt` through the link |
-
-Step 2 deletes a file the new link names, and step 4 writes it back. A run that reports `Clean`
-would hide that the folder changed under it.
-
-**What sync does.** Preventing step 2 would need a fresh scan before each delete. That costs a whole
-scan per delete, so sync accepts the window and reports it. The destination walk records each link
-it follows. When the walk follows a link the scan never named, sync marks the plan incomplete, and
-the run ends `Warned` (D6). The next run's scan finds `z/link`, holds `real`, and keeps
-`real/x.txt`. A link removed during the run only leaves an extra hold, and that costs nothing.
+**What sync does.** This change happens after the run starts, so it is outside this design
+(section 1). The scan never saw `z/link`, so no hold stands on `real`, and the delete of
+`real/x.txt` may go out. When the walk follows a link the scan never named, sync marks the plan
+incomplete, and the run ends `Warned`. Sync does nothing more for this case. The next run's scan
+finds `z/link`, holds `real`, and keeps `real/x.txt`.
 
 ### N. Download: a tree with more link names than the bound
 
@@ -745,6 +730,11 @@ decisions below meet **FR-Enum-4**, **FR-Enum-14** and **FR-Enum-15** in
 [`functional-spec.md`](functional-spec.md). Two keys that differ only in case (**FR-Fail-8**), and a
 key that leaves the root through its own path (**FR-Root-8**), stay outside this design. A key whose
 name matches a link's name only without regard to case is inside it (case I).
+
+The design reads the local tree as it stands when the run starts. Changes another program makes
+to the tree during the run stay outside this design: a link that appears, moves or goes away, or a
+file swapped for a link. Such a change can make a delete or a write act on a file no hold covers,
+and sync does not guard against it (case M).
 
 ## 2. Design decisions
 
@@ -860,11 +850,9 @@ merge for the scan.
 The tree alone decides each delete, so every run over one tree decides the same deletes. With
 delete mode off, nothing deletes, so the run starts no scan.
 
-The scan covers each link that stands when the scan reads its directory. Another program can
-create a link later in the run, after a delete under its target went out (case M). Preventing that
-would need a fresh scan before each delete. So sync reports the window: the destination walk
-records each link it follows, and a followed link the scan never named marks the plan incomplete.
-The next run's scan finds the link and holds its names.
+The scan covers each link that stands when the scan reads its directory. A link another program
+creates later in the run is out of scope (case M). A followed link the scan never named only marks
+the plan incomplete.
 
 A dry run starts the scan too, because the scan changes decisions. A real download with following
 on can still write through a link before its walk reads the link's target, and a dry run writes
@@ -927,10 +915,9 @@ handle. A tree without such links opens none. Opening a handle needs read permis
 above the root that the run cannot open matches nothing, and a link to it fails the same way: the
 walk cannot read that directory either, so it reports the link's subtree as unreadable.
 
-**D9. Sync checks a path again when it acts.** The holds come from the walk, and two things slip
+**D9. Sync checks a path again when it acts.** The holds come from the walk, and one thing slips
 past them (case I). The filesystem can match a key's name to a link's name without regard to case or
-Unicode form, and the merge compares bytes. A link can also appear after the walk read its
-directory.
+Unicode form, and the merge compares bytes.
 
 So sync calls `lstat` on each component of the key's path below the root before it acts. It does
 that before each local delete, and with following off before each upload read and each download
@@ -941,10 +928,8 @@ link above the file by design (D1), so it skips the check. The download opens it
 with `create_new`, so a link planted at that name refuses the open, and the download retries with a
 new name.
 
-The check costs one `lstat` per path component per action. A window stays between the check and the
-system call. Closing the window needs a path lookup that refuses links, such as `openat2` with
-`RESOLVE_NO_SYMLINKS` on Linux or `O_NOFOLLOW_ANY` on macOS, and Rust's standard library exposes
-neither.
+The check costs one `lstat` per path component per action. A link another program creates between
+the check and the action is out of scope (section 1).
 
 ## 3. How the pieces fit
 
