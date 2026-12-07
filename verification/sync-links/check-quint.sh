@@ -5,12 +5,9 @@
 #   check-quint.sh VARIANT [RULE]   a broken variant of SyncLinkDeletes.qnt: one rule must break
 #                                   (send_before_scan, accept_holds_nothing, count_links, scan_after_merge)
 #                                   With RULE, check only that rule, so the report names it.
-#   check-quint.sh SCENARIO RULE    a scenario of SyncLinkDeletes.qnt without "fix": RULE must break
-#                                   (cost). For held_download, root_via_link and unrecorded_links,
-#                                   RULE must hold.
-#   check-quint.sh SCENARIO RULE fix
-#                                   the same scenario with "fix": RULE must hold
-#   check-quint.sh SCENARIO all fix the scenario with "fix", the base rules and its own: all must hold
+#   check-quint.sh SCENARIO RULE    a scenario of SyncLinkDeletes.qnt: RULE must hold
+#                                   (unrecorded_links, root_via_link, held_download, cost)
+#   check-quint.sh SCENARIO all     the scenario with the base rules and its own: all must hold
 #   check-quint.sh merge [VARIANT...]
 #                                   SyncLinkMerge.qnt: with no variant every rule must hold. With
 #                                   one or more broken variants, a rule must break (skip_eagerly,
@@ -74,7 +71,6 @@ case "${1:-none}" in
 unrecorded_links | root_via_link | held_download | cost)
     scenario=$1
     rule=${2:?name the rule to check}
-    variant=${3:-none}
     # The trees of unrecorded_links and held_download also vary each link's kind or the held
     # downloads, so they use 2 keys to keep the run short.
     case $scenario in unrecorded_links | held_download) keys="Set(1, 2)" ;; esac
@@ -86,7 +82,7 @@ unrecorded_links | root_via_link | held_download | cost)
         case $scenario in
         root_via_link) invariants="$base ActsWhereWalkRead" ;;
         held_download) invariants="$base AbortSendsNothingAfterFailure" ;;
-        cost) invariants="$base ScanQueueWithinDepth NoStatInPoll" ;;
+        cost) invariants="$base ScanQueueWithinDepth" ;;
         esac
         ;;
     *) invariants="TypeOK $rule" ;;

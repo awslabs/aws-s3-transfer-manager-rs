@@ -255,10 +255,8 @@ impl SpawnChild<aws_sdk_s3::types::Object> for SpawnDownload {
 
         // The temporary name keeps concurrent downloads from writing the same half-finished file.
         //
-        // TODO(vnext): `poll_work` creates this file for every key, and the `Transfer` contract
-        // forbids a blocking call in `poll_work`. `download_objects` creates its temporary file the
-        // same way. A shared child constructor that creates the file in the child's own work item
-        // would fix both.
+        // `poll_work` creates this file for every key. The TODO(vnext) in `SyncTransfer::poll_work`
+        // covers moving it out.
         //
         // The open uses `create_new`, so it never opens a file or a link already at that name. A
         // link planted there would send the bytes to its target. The download tries a new name.

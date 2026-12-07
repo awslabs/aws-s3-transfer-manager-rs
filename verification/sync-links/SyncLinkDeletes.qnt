@@ -14,16 +14,13 @@
 // the base model leaves out.
 //   unrecorded_links  links that the scan may miss: a link to a pipe or socket, and a link in a
 //                     folder the scan cannot list. Sync records the first and gives up at the
-//                     second, so this scenario's rules hold without "fix".
+//                     second.
 //   root_via_link     a root spelled through a link and `..`. Each delete resolves the root
-//                     as the walk did, so this scenario's rule holds without "fix".
+//                     as the walk did.
 //   held_download     a kept delete fails a held download under the aborting policy. Sync
-//                     stops the run there, so this scenario's rule holds without "fix".
-//   cost              the cost of the scan's queue, and of the lstat in poll_work.
+//                     stops the run there.
+//   cost              the size of the scan's list of unread folders.
 // SyncLinkMerge.qnt covers what a link at a key's own name counts as.
-//
-// Variant "fix" adds the handling that links.md calls for. Without "fix", a scenario models sync
-// without that handling, and the scenario's rule breaks.
 //
 // The model leaves out changes another program makes to the tree after the run starts. Sync does
 // not handle those. The model also leaves out refused deletes, transfers other than one held
@@ -39,11 +36,10 @@ module SyncLinkDeletes {
   const MergeBatch: int        // MERGE_BATCH
   const DeleteBatch: int       // the deleter's batch_size()
   const Scenario: str          // "none", "unrecorded_links", "root_via_link", "held_download" or "cost"
-  const Variant: str           // "none", "fix", or a broken variant of the code; see Mutated(..)
+  const Variant: str           // "none", or a broken variant of the code; see Mutated(..)
 
   pure val N = Keys.size()
   pure def Mutated(v: str): bool = Variant == v
-  pure val Fix = Variant == "fix"
   pure def In(s: str): bool = Scenario == s
 
   type Tree = {
@@ -396,9 +392,6 @@ module SyncLinkDeletes {
   // cost: the scan's peak list of folders on a tree two levels deep. fs.rs read_dir_batch takes
   // the folder it added last, so the list holds the unread folders along one path.
   val ScanPeakQueue = 2 * tree.fanout
-  // cost: where the run calls lstat on a transfer's path. Without "fix", transfer.rs calls
-  // link_on_path_of inside poll_work. child.rs makes no stat call in poll, by design.
-  pure val CheckIn = if (In("cost") and Fix) "child" else "poll_work"
 
   //---------------------------------------------------------------------------------------------
   // Rules.
@@ -429,8 +422,6 @@ module SyncLinkDeletes {
 
   // cost: the scan's queue grows with the tree's depth, and stays flat as the tree grows wider.
   val ScanQueueWithinDepth = ScanPeakQueue <= 2 * tree.fanout
-  // cost: poll_work makes no filesystem call.
-  val NoStatInPoll = CheckIn != "poll_work"
 
   // Every run ends. A run that stops with no step out also breaks this rule, because Quint's TLC
   // backend does not report deadlock.

@@ -207,9 +207,15 @@ where
                 // Spawn without the state lock. The reservation holds the slot until the child
                 // starts.
                 drop(state);
-                // A link that appeared after the walk read its directory, or that the walk matched
-                // to the key only by case, can stand on the path. The slot goes back when the
-                // reservation drops.
+                // A link that the walk matched to the key only by case can stand on the path. The
+                // slot goes back when the reservation drops.
+                //
+                // TODO(vnext): The `Transfer` contract forbids a blocking call in `poll_work`, and
+                // three run here before each child starts: this check calls `lstat` on each
+                // directory of the path, and a download's spawn calls `create_dir_all` and opens
+                // its temporary file. `download_objects` opens its temporary file the same way. One
+                // work item that checks the path, prepares the file and then starts the child would
+                // move all three out of `poll_work`, for both operations.
                 if self.link_on_path_of(pairing.key(), self.inner.check_transfers) {
                     self.inner.state.lock().skip_transfer();
                     return PollWork::Spawned;
