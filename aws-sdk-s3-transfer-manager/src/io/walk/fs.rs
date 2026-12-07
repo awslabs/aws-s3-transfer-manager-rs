@@ -1163,6 +1163,17 @@ impl FsWalk {
                     match Handle::from_path(&path) {
                         Ok(target_handle) => {
                             if next_ancestors.iter().any(|a| a.is(&target_handle)) {
+                                // A loop reaches a directory, so the walk yields an entry at the
+                                // loop's name, as it does for a link to a directory.
+                                if self.config.include_special_files {
+                                    self.push_entry(
+                                        &mut result.children,
+                                        path.clone(),
+                                        None,
+                                        FileType::Symlink,
+                                        true,
+                                    );
+                                }
                                 result.errors.push(WalkError::new(
                                     Some(path),
                                     WalkErrorKind::SymlinkCycle,

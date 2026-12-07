@@ -78,14 +78,14 @@ module SyncLinkMerge {
   // With following off, a link is one entry, UnfollowedLink. With following on, a link to a folder
   // is a LinkToDirectory entry, and the walk goes inside. A link the filter excludes is an
   // ExcludedLink marker in both settings, and the walk never resolves it. With following on, a loop
-  // and a link that reaches nothing become a walk error, and the walk yields nothing at the name.
-  // With "fix", the walk yields a LinkToDirectory entry at a loop's name.
+  // and a link that reaches nothing become a walk error. The walk yields a LinkToDirectory entry at
+  // a loop's name, and nothing at the name of a link that reaches nothing.
   pure def LocalOf(t: int, k: int -> str, c: int -> bool, f: bool): List[Entry] =
     if (k.get(t).in(Set("file", "swapped"))) [E(t, 0, "none")]
     else if (k.get(t) == "dir") Kid(t, c)
     else if (k.get(t) == "link") { if (f) [E(t, 0, "linkdir")].concat(Kid(t, c)) else [E(t, 0, "unfollowed")] }
     else if (k.get(t) == "excl") { if (f and Mut("resolve_excluded")) Kid(t, c) else [E(t, 0, "excluded")] }
-    else if (k.get(t) == "loop") { if (not(f)) [E(t, 0, "unfollowed")] else if (Fix) [E(t, 0, "linkdir")] else [] }
+    else if (k.get(t) == "loop") { if (f) [E(t, 0, "linkdir")] else [E(t, 0, "unfollowed")] }
     else if (k.get(t).in(ReachesNothing)) { if (f) [] else [E(t, 0, "unfollowed")] }
     else []
 

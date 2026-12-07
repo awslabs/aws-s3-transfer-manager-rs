@@ -1260,6 +1260,29 @@ async fn a_link_whose_target_runs_through_a_file_reaches_nothing() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+// A loop at a key's own name reaches a directory, so the loop counts as a link to a directory.
+// No-overwrite sees an entry at the name and keeps the loop.
+#[cfg(unix)]
+#[cfg_attr(miri, ignore)]
+#[tokio::test]
+async fn no_overwrite_keeps_a_destination_loop_at_its_own_name() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path().canonicalize().expect("canonical root");
+    std::os::unix::fs::symlink(&root, root.join("up")).expect("a loop");
+    let (t, ctx, rx) = downloading_in_mode(
+        &root,
+        a_bucket_to_download(&["up"], 1_600_000_000),
+        Mode::NoOverwrite,
+        DeleteMode::Off,
+    );
+    run_managed(&t, &ctx, rx).await;
+    let is_link = std::fs::symlink_metadata(root.join("up"))
+        .expect("up exists")
+        .file_type()
+        .is_symlink();
+    assert!(is_link, "no-overwrite replaced the loop at `up`");
+}
+
 // More link names than the bound. The run cannot tell which deletes are safe, so it keeps every one
 // of them. The walk has a bound of its own for the links it follows while the scan reads. Either
 // bound keeps the file here. `the_link_scan_gives_up_past_its_bound` tests the scan's bound alone.
