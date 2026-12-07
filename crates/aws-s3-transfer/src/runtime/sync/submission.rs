@@ -510,33 +510,148 @@ mod tests {
         assert_eq!(total.load(Ordering::Relaxed), ROUNDS * PRODUCERS);
     }
 
+    /// The threads that have emitted `enter`'s `enter_blocked` trace event,
+    /// recorded by a process-wide subscriber that this function installs on
+    /// first use.
+    ///
+    /// The subscriber is process-wide because tracing caches whether a
+    /// callsite is enabled when the callsite is first hit. With a subscriber
+    /// scoped to one thread, another test's thread can hit `enter_blocked`
+    /// first, cache it as disabled, and the event is then never delivered.
+    /// A process-wide one leaves a much narrower window: a first hit that runs
+    /// while the subscriber is being installed can still cache the callsite
+    /// as disabled. `enter_parks_during_flush` rebuilds the cache after
+    /// installing to narrow it further.
+    ///
+    /// The subscriber enables only events from this file on
+    /// `TARGET_SCHEDULING` and produces no output. It is the only global
+    /// subscriber in the lib tests; another one would make this install, or
+    /// that one, fail.
+    fn parked_threads() -> &'static std::sync::Mutex<Vec<std::thread::ThreadId>> {
+        struct OnParked;
+
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for OnParked {
+            fn enabled(
+                &self,
+                metadata: &tracing::Metadata<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) -> bool {
+                metadata.is_event()
+                    && metadata.target() == crate::telemetry::TARGET_SCHEDULING
+                    && metadata.file() == Some(file!())
+            }
+
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                struct Phase(bool);
+                impl tracing::field::Visit for Phase {
+                    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                        self.0 |= field.name() == "phase" && value == "enter_blocked";
+                    }
+                    fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {
+                    }
+                }
+                let mut phase = Phase(false);
+                event.record(&mut phase);
+                if phase.0 {
+                    PARKED.lock().unwrap().push(std::thread::current().id());
+                }
+            }
+        }
+
+        static PARKED: std::sync::Mutex<Vec<std::thread::ThreadId>> =
+            std::sync::Mutex::new(Vec::new());
+        static INSTALL: std::sync::Once = std::sync::Once::new();
+        INSTALL.call_once(|| {
+            use tracing_subscriber::layer::SubscriberExt;
+            tracing::subscriber::set_global_default(tracing_subscriber::registry().with(OnParked))
+                .expect(
+                    "parked_threads installs the only global tracing subscriber in the lib tests",
+                );
+        });
+        &PARKED
+    }
+
+    /// `enter` on another thread parks during a flush and returns only after
+    /// the flusher drops its guard.
+    ///
+    /// The flusher waits until the entrant's thread reports that it is
+    /// parking. `enter` emits that report while it holds the state lock, and
+    /// it then either waits, which releases the lock, or, if it does not wait,
+    /// increments `pending` before releasing it. The flusher then takes the
+    /// lock: `pending` is still zero only if the entrant released the lock by
+    /// waiting. It then records the release and drops the guard, which takes
+    /// the same lock, so the entrant observes the release once `enter`
+    /// returns. An `enter` that never reports parking, or that reports and
+    /// returns within the same hold of the lock, fails on any host. One that
+    /// releases the lock between reporting and returning without waiting for
+    /// the flush is caught only if it increments `pending` before the flusher
+    /// checks it, or reads the release before the flusher records it. If no
+    /// report arrives within 30 s the flusher panics, which drops the guard
+    /// and fails the test with that message rather than hanging.
+    ///
+    /// The report can be lost, which fails a correct `enter` after 30 s: a
+    /// first hit of `enter_blocked` on another thread that computes the
+    /// callsite's interest before the subscriber is installed, and stores it
+    /// after the rebuild below, leaves the callsite disabled. Closing that
+    /// window needs a hook in `enter` itself.
     #[test]
     fn enter_parks_during_flush() {
+        let parked = parked_threads();
+        let entrant = std::thread::current().id();
         let q = Arc::new(SubmissionQueue::new(8));
         let flushing = Arc::new(AtomicBool::new(false));
+        let returned = Arc::new(AtomicBool::new(false));
+        let released = Arc::new(AtomicBool::new(false));
 
         let q2 = Arc::clone(&q);
         let flushing2 = Arc::clone(&flushing);
+        let returned2 = Arc::clone(&returned);
+        let released2 = Arc::clone(&released);
         let flusher = std::thread::spawn(move || {
             let s = q2.enter();
             s.push(1).unwrap();
             let guard = s.submit().unwrap();
             flushing2.store(true, Ordering::Release);
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !parked.lock().unwrap().contains(&entrant) && !returned2.load(Ordering::Acquire) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the entrant never reported parking"
+                );
+                std::thread::yield_now();
+            }
+            assert_eq!(
+                q2.state.lock().pending,
+                0,
+                "enter returned while the flush was in progress"
+            );
+            released2.store(true, Ordering::Release);
             drop(guard);
         });
 
         while !flushing.load(Ordering::Acquire) {
             std::thread::yield_now();
         }
-
-        let start = std::time::Instant::now();
+        // A first hit of `enter_blocked` on another thread that finished
+        // registering while the subscriber was being installed may have cached
+        // the callsite as disabled; recompute it now that the subscriber is
+        // installed. This cannot undo a registration still in progress.
+        tracing::callsite::rebuild_interest_cache();
         let s = q.enter();
-        let waited = start.elapsed();
-        assert!(waited.as_millis() >= 10, "enter should have blocked");
+        let was_released = released.load(Ordering::Acquire);
+        returned.store(true, Ordering::Release);
+        if let Err(panic) = flusher.join() {
+            std::panic::resume_unwind(panic);
+        }
+        assert!(
+            was_released,
+            "enter returned while the flush was in progress"
+        );
         s.submit();
-
-        flusher.join().unwrap();
     }
 
     #[test]
