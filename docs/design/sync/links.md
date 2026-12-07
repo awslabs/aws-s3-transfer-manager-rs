@@ -376,8 +376,8 @@ decides before the scan ends waits in a list.
 | 4 | merge pairs `z/link/x.txt` | compare the object with the local file |
 
 Every run decides the same thing, keeps `real/x.txt`, and ends `Warned`. A file link
-`z/y.txt -> ../a.txt` works the same way: the scan names `a.txt`, and `a.txt` stays. The waiting
-list holds at most 1,024 deletes. When it fills, the merge pauses until the scan ends.
+`z/y.txt -> ../a.txt` works the same way: the scan names `a.txt`, and `a.txt` stays. Once 1,024
+deletes wait, the merge pauses until the scan ends.
 
 ### G. Download: a link sits where a file will land
 
@@ -833,8 +833,9 @@ the run checks each waiting delete against the scan's names. A delete under a na
 and reports as `skipped-unknown`. Every other waiting delete goes out. From then on the merge holds
 the scan's names as D4 says, and new deletes go out at once.
 
-The waiting list holds at most 1,024 deletes. When it is full, the merge pauses until the scan
-ends. That pause is a fourth watermark beside execution's D11. A download held behind a waiting
+Once 1,024 deletes wait, the merge pauses until the scan ends. The merge checks the count between
+its batches of 64 keys, so one batch can add up to 63 more, and at most 1,087 deletes wait. That
+pause is a fourth watermark beside execution's D11. A download held behind a waiting
 removal (execution's D12) waits for the scan too. In those two cases a transfer waits for the scan,
 and in no other.
 
