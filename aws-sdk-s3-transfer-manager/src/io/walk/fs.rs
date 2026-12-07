@@ -905,7 +905,10 @@ impl FsWalk {
             let Cursor::Breadth { pending_dirs, .. } = &mut self.cursor else {
                 unreachable!("a links-only walk reads in native order");
             };
-            let Some(dir) = pending_dirs.pop_front() else {
+            // Take the directory added last, so the walk goes deep first. The list then holds the
+            // unread directories of each directory on the current path, and not a whole level of
+            // the tree.
+            let Some(dir) = pending_dirs.pop_back() else {
                 self.done = true;
                 return true;
             };
@@ -3656,6 +3659,41 @@ mod tests {
             2,
             "the walk did not record both links: {followed:?}"
         );
+    }
+
+    // A links-only walk holds the unread directories of each directory on its current path. The
+    // tree here is 100 directories wide and 2 deep. The path holds the root and one directory
+    // below it, so the walk holds at most 99 + 100 directories, and never all 10,000.
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore)]
+    #[tokio::test]
+    async fn a_links_only_scan_queues_about_as_many_directories_as_the_tree_is_deep() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for i in 0..100 {
+            for j in 0..100 {
+                std::fs::create_dir_all(root.join(format!("d{i:03}/e{j:03}"))).unwrap();
+            }
+        }
+        let mut walk = FsWalker::builder()
+            .recursive(true)
+            .follow_symlinks(true)
+            .include_special_files(true)
+            .links_only(true)
+            .sort(SortOrder::Native)
+            .build()
+            .walk(FsWalkContext::builder().root(root).build());
+        let mut most = 0;
+        loop {
+            let done = walk.read_dirs(64);
+            if let Cursor::Breadth { pending_dirs, .. } = &walk.cursor {
+                most = most.max(pending_dirs.len());
+            }
+            if done {
+                break;
+            }
+        }
+        assert!(most < 200, "the queue peaked at {most}");
     }
 
     // The oracle the other ordering tests compare against goes through `to_string_lossy`, so it

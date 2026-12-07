@@ -393,10 +393,9 @@ module SyncLinkDeletes {
   val WalkBase = if (tree.rootSpell == "link_dotdot") "via_target_parent" else "root"
   val ActBase = WalkBase
 
-  // cost: the scan's peak queue of folders on a tree two levels deep. Without "fix",
-  // SortOrder::Native uses Cursor::Breadth, which queues every folder of the second level. With
-  // "fix", a depth-first cursor keeps the siblings along one path.
-  val ScanPeakQueue = if (In("cost") and Fix) 2 * tree.fanout else tree.fanout * tree.fanout
+  // cost: the scan's peak list of folders on a tree two levels deep. fs.rs read_dir_batch takes
+  // the folder it added last, so the list holds the unread folders along one path.
+  val ScanPeakQueue = 2 * tree.fanout
   // cost: where the run calls lstat on a transfer's path. Without "fix", transfer.rs calls
   // link_on_path_of inside poll_work. child.rs makes no stat call in poll, by design.
   pure val CheckIn = if (In("cost") and Fix) "child" else "poll_work"
