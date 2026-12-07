@@ -1173,6 +1173,48 @@ async fn an_aborting_run_stops_at_a_download_held_behind_a_kept_delete() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+// The root `data/via/..` goes through the link `via` and back, and `via` links to
+// `elsewhere/deep/dir`. The system resolves that root to `elsewhere/deep`, and the walk lists it.
+// Every write and delete must act there too. Delete mode removes `elsewhere/deep/keep.txt`, which
+// the bucket lacks, and never touches `data/keep.txt`, which the run never walked.
+#[cfg(unix)]
+#[cfg_attr(miri, ignore)]
+#[tokio::test]
+async fn a_root_spelled_through_a_link_and_back_acts_where_the_walk_read() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let scratch = dir.path().canonicalize().expect("canonical dir");
+    std::fs::create_dir_all(scratch.join("elsewhere/deep/dir")).expect("deep/dir");
+    std::fs::write(scratch.join("elsewhere/deep/keep.txt"), b"walked").expect("the walked file");
+    std::fs::create_dir(scratch.join("data")).expect("data");
+    std::fs::write(scratch.join("data/keep.txt"), b"never walked").expect("an unrelated file");
+    std::os::unix::fs::symlink(scratch.join("elsewhere/deep/dir"), scratch.join("data/via"))
+        .expect("via");
+    let root = scratch.join("data/via/..");
+    assert!(
+        root.join("dir").is_dir(),
+        "the system resolves the root to elsewhere/deep"
+    );
+    let (t, ctx, rx) = downloading_into(
+        &root,
+        a_bucket_to_download(&["new.txt"], 1_600_000_000),
+        DeleteMode::On,
+    );
+    run_managed(&t, &ctx, rx).await;
+    assert_eq!(
+        std::fs::read(scratch.join("data/keep.txt")).unwrap_or_default(),
+        b"never walked",
+        "delete mode removed a file in a directory the run never walked"
+    );
+    assert!(
+        !scratch.join("elsewhere/deep/keep.txt").exists(),
+        "delete mode kept the walked file the bucket lacks"
+    );
+    assert!(
+        scratch.join("elsewhere/deep/new.txt").exists() && !scratch.join("data/new.txt").exists(),
+        "the download landed outside the directory the walk read"
+    );
+}
+
 // More link names than the bound. The run cannot tell which deletes are safe, so it keeps every one
 // of them. The walk has a bound of its own for the links it follows while the scan reads. Either
 // bound keeps the file here. `the_link_scan_gives_up_past_its_bound` tests the scan's bound alone.

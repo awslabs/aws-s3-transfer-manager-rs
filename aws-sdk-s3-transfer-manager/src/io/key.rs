@@ -173,6 +173,10 @@ pub(crate) fn local_key_path(
 // delimiter, such as `photos/2019/`, names a directory. Its path names the file of the key
 // `photos/2019`.
 //
+// Only the key is cleaned. The root stays as spelled, so the system resolves the root the same way
+// for the walk and for this path. Cleaning `data/via/..` would drop `via/..`, even when `via` is a
+// link.
+//
 // Sync uses this function. `download_objects` keeps `local_key_path`.
 pub(crate) fn local_path_strict(root: &Path, key: &str) -> Result<PathBuf, error::Error> {
     if key.ends_with(DEFAULT_DELIMITER) {
@@ -181,9 +185,9 @@ pub(crate) fn local_path_strict(root: &Path, key: &str) -> Result<PathBuf, error
             format!("the key '{key}' names a place rather than a file"),
         ));
     }
-    let path = local_key_path(root, key, None, None)?;
-    let spelled = below_root(root, &path)
-        .and_then(Path::to_str)
+    let rest = local_key_path(Path::new("."), key, None, None)?;
+    let spelled = rest
+        .to_str()
         .is_some_and(|rest| rest == key.replace(DEFAULT_DELIMITER, MAIN_SEPARATOR_STR));
     if !spelled {
         return Err(error::Error::new(
@@ -191,7 +195,7 @@ pub(crate) fn local_path_strict(root: &Path, key: &str) -> Result<PathBuf, error
             format!("the key '{key}' names the file of a different key"),
         ));
     }
-    Ok(path)
+    Ok(root.join(rest))
 }
 
 // Return the part of `path` below `root`. The root itself and paths outside the root return `None`.

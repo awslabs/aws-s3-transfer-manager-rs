@@ -6,7 +6,7 @@
 #                                   (send_before_scan, accept_holds_nothing, count_links, scan_after_merge)
 #                                   With RULE, check only that rule, so the report names it.
 #   check-quint.sh SCENARIO RULE    a scenario of SyncLinkDeletes.qnt without "fix": RULE must break
-#                                   (unrecorded_links, root_via_link, cost). For held_download,
+#                                   (unrecorded_links, cost). For held_download and root_via_link,
 #                                   RULE must hold.
 #   check-quint.sh SCENARIO RULE fix
 #                                   the same scenario with "fix": RULE must hold

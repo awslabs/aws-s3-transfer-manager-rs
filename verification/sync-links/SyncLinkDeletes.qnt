@@ -15,7 +15,8 @@
 //   unrecorded_links  links that no name records. These are a link to a pipe or socket, a link
 //                     in a folder the scan cannot list, and a link the walk finds after the scan
 //                     but before a delete goes out.
-//   root_via_link     a root spelled through a link and `..`.
+//   root_via_link     a root spelled through a link and `..`. Each delete resolves the root
+//                     as the walk did, so this scenario's rule holds without "fix".
 //   held_download     a kept delete fails a held download under the aborting policy. Sync
 //                     stops the run there, so this scenario's rule holds without "fix".
 //   cost              the cost of the scan's queue, and of the lstat in poll_work.
@@ -404,13 +405,10 @@ module SyncLinkDeletes {
 
   //---------------------------------------------------------------------------------------------
   // root_via_link: where the walk read, and where deletes act. The walk opens the root as the
-  // system resolves it. Without "fix", key.rs local_key_path cleans root.join(key) as text, so
-  // `via/..` drops `via`.
+  // system resolves it. key.rs local_path_strict cleans only the key and joins it to the root as
+  // spelled, so each delete resolves the root the same way.
   val WalkBase = if (tree.rootSpell == "link_dotdot") "via_target_parent" else "root"
-  val ActBase =
-    if (tree.rootSpell == "plain") "root"
-    else if (In("root_via_link") and Fix) WalkBase
-    else "text_parent"
+  val ActBase = WalkBase
 
   // cost: the scan's peak queue of folders on a tree two levels deep. Without "fix",
   // SortOrder::Native uses Cursor::Breadth, which queues every folder of the second level. With

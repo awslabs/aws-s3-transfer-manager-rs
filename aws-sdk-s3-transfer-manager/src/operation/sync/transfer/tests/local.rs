@@ -438,6 +438,11 @@ fn neither_local_site_acts_on_a_key_naming_a_place() {
         crate::io::key::local_path_strict(root, "photos/2019").expect("a file"),
         Path::new("/tmp/root/photos/2019")
     );
+    assert_eq!(
+        crate::io::key::local_path_strict(Path::new("data/via/.."), "a.txt").expect("a file"),
+        Path::new("data/via/../a.txt"),
+        "a local site cleaned the root, which can drop a link the system would follow"
+    );
 }
 
 #[test]
