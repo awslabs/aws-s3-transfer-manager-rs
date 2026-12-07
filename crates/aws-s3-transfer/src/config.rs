@@ -76,7 +76,8 @@ pub enum ReadAhead {
 /// The configuration's `sleep_impl` also drives the transfer manager's retry
 /// backoff and the deadline after which it cancels and reissues a slow download
 /// request. With none set, the transfer manager uses a Tokio sleep and installs
-/// it on the S3 client it builds.
+/// it on the S3 client it builds, except on `wasm32-unknown-unknown`, where the
+/// S3 client keeps the SDK's behavior with no sleep configured.
 ///
 /// With the `sdk-v1` feature, this also converts from
 /// `aws_sdk_s3::config::Builder` for S3-specific configuration.
