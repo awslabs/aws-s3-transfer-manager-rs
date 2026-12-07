@@ -115,11 +115,10 @@ module SyncLinkDeletes {
   val KeepAll = TreePastBound or Early.exists(l => tree.kind.get(l) == "locked")
   val Expected: Set[int] = if (KeepAll) Set() else Keys.exclude(Protected)
 
-  // unrecorded_links: which links the walk and the scan record as followed. Without "fix", fs.rs
-  // pushes no FollowedLink for a link to a special file. Nobody follows a link in a folder nobody
-  // can list.
-  def Recorded(l: str): bool =
-    tree.kind.get(l) == "plain" or (tree.kind.get(l) == "special" and Fix)
+  // unrecorded_links: which links the walk and the scan record as followed. fs.rs pushes a
+  // FollowedLink for a link to a special file, as for a link to a regular file. Nobody follows a
+  // link in a folder nobody can list.
+  def Recorded(l: str): bool = tree.kind.get(l).in(Set("plain", "special"))
   val ScanSees = Early
 
   val TypeOK = and {

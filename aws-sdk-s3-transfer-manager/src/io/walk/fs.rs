@@ -746,8 +746,8 @@ pub struct FsWalk {
     cursor: Cursor,
     pending_errors: VecDeque<WalkError>,
     done: bool,
-    // A `next` call records here every link it follows to a directory or a regular file, whether it
-    // returns an entry or an error. The call clears the record first, so a walk holds one call's
+    // A `next` call records here every link it follows to a directory or a file of any kind, whether
+    // it returns an entry or an error. The call clears the record first, so a walk holds one call's
     // links at most.
     followed: Vec<FollowedLink>,
 }
@@ -1224,21 +1224,26 @@ impl FsWalk {
                         FileType::Regular,
                         true,
                     );
-                } else if self.config.include_special_files {
-                    // The link points at something no transfer could read. The entry says so,
-                    // and the key stays accounted for.
-                    //
-                    // The type comes from the target's metadata, not from `file_type`, which
-                    // describes the link. A link is never a socket or a FIFO itself, so reading
-                    // the kind off it would report the wrong one for everything here.
-                    let target_type = special_file_type(&metadata.file_type());
-                    self.push_entry(
-                        &mut result.children,
-                        path,
-                        Some(metadata),
-                        target_type,
-                        true,
-                    );
+                } else {
+                    // A link to a pipe, a socket or a device reaches a file, as a link to a
+                    // regular file does, so the walk records it.
+                    result.followed.push(FollowedLink::File(path.clone()));
+                    if self.config.include_special_files {
+                        // The link points at something no transfer could read. The entry says so,
+                        // and the key stays accounted for.
+                        //
+                        // The type comes from the target's metadata, not from `file_type`, which
+                        // describes the link. A link is never a socket or a FIFO itself, so reading
+                        // the kind off it would report the wrong one for everything here.
+                        let target_type = special_file_type(&metadata.file_type());
+                        self.push_entry(
+                            &mut result.children,
+                            path,
+                            Some(metadata),
+                            target_type,
+                            true,
+                        );
+                    }
                 }
             } else if file_type.is_file() {
                 if rejected || self.config.links_only {

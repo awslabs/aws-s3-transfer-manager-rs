@@ -1283,6 +1283,62 @@ async fn no_overwrite_keeps_a_destination_loop_at_its_own_name() {
     assert!(is_link, "no-overwrite replaced the loop at `up`");
 }
 
+// Delete mode keeps the target of a followed link to a pipe or a socket, and every later link on
+// its chain, as it does for a link to a regular file. Here `lp2 -> lp -> pipe` and `ls -> sock`
+// stand in the destination, and the bucket keeps `lp2` and `ls`. Delete mode must keep `pipe`,
+// `sock`, and the middle link `lp`.
+#[cfg(unix)]
+#[cfg_attr(miri, ignore)]
+#[tokio::test]
+async fn delete_mode_keeps_the_pipe_and_the_socket_a_followed_link_reaches() {
+    use std::os::unix::fs::{symlink, FileTypeExt};
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path().canonicalize().expect("canonical root");
+    nix::unistd::mkfifo(&root.join("pipe"), nix::sys::stat::Mode::S_IRWXU).expect("a named pipe");
+    symlink("pipe", root.join("lp")).expect("lp -> pipe");
+    symlink("lp", root.join("lp2")).expect("lp2 -> lp");
+    // A socket path has a short length limit, so the socket half runs only where the bind works.
+    let socket = std::os::unix::net::UnixListener::bind(root.join("sock")).is_ok();
+    if socket {
+        symlink("sock", root.join("ls")).expect("ls -> sock");
+    }
+    let bucket: &[&str] = if socket { &["lp2", "ls"] } else { &["lp2"] };
+    let (t, ctx, rx) = downloading_into_walking(
+        &root,
+        a_bucket_to_download(bucket, 1_600_000_000),
+        DeleteMode::On,
+        Walker::builder().follow_symlinks(true).build(),
+    );
+    run_managed(&t, &ctx, rx).await;
+
+    let kind = |name: &str| {
+        std::fs::symlink_metadata(root.join(name))
+            .ok()
+            .map(|meta| meta.file_type())
+    };
+    let mut failures = Vec::new();
+    if !kind("pipe").is_some_and(|ft| ft.is_fifo()) {
+        failures.push("delete mode removed the pipe that lp2 -> lp -> pipe reaches");
+    }
+    if !kind("lp").is_some_and(|ft| ft.is_symlink()) {
+        failures.push("delete mode removed lp, a later link on the chain of lp2");
+    }
+    if std::fs::metadata(root.join("lp2")).is_err() {
+        failures.push("lp2 no longer resolves");
+    }
+    if socket && !kind("sock").is_some_and(|ft| ft.is_socket()) {
+        failures.push("delete mode removed the socket that ls -> sock reaches");
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+    let kept = if socket { 3 } else { 2 };
+    assert_eq!(
+        t.inner.state.lock().snapshot().decided.skipped.unread,
+        kept,
+        "each kept name should report skipped-unknown"
+    );
+}
+
 // More link names than the bound. The run cannot tell which deletes are safe, so it keeps every one
 // of them. The walk has a bound of its own for the links it follows while the scan reads. Either
 // bound keeps the file here. `the_link_scan_gives_up_past_its_bound` tests the scan's bound alone.
