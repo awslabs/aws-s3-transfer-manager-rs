@@ -88,6 +88,11 @@ async fn mpu_intact(target: Target) {
 
 /// An upload from a file of many parts with the default checksum strategy stores the source's
 /// bytes in one part per [`PART_SIZE`], with the source's CRC64NVME FULL_OBJECT checksum.
+///
+/// Each part number in `1..=parts` gets exactly one successful UploadPart, so a missing part or a
+/// part sent again after it succeeded fails the test. A transient failure, such as a 500 from a
+/// backend that loses a request body, is retried with the same part number, so failed attempts are
+/// not counted.
 async fn path_many_parts_intact(target: Target) {
     const SEED: u32 = 0x7570_0002;
     let t = target.connect().await;
@@ -97,7 +102,7 @@ async fn path_many_parts_intact(target: Target) {
     let source = tempfile::NamedTempFile::new().expect("create upload source");
     write_object_file(source.path(), SEED, object.len);
 
-    let (client, _recorder) = recorded_client(&t);
+    let (client, recorder) = recorded_client(&t);
     client
         .upload()
         .bucket(t.bucket())
@@ -109,9 +114,17 @@ async fn path_many_parts_intact(target: Target) {
         .await
         .expect("upload");
 
-    // The stored part count is checked rather than the UploadPart attempts: a part the
-    // backend fails transiently is retried, so the attempts can exceed the parts.
+    // Successful UploadParts are counted rather than all attempts: a part the backend fails
+    // transiently is retried, so the attempts can exceed the parts.
     let parts = object.stored_part_sizes().len();
+    let mut succeeded: Vec<u32> = recorder
+        .attempts("UploadPart")
+        .iter()
+        .filter(|a| a.status.is_some_and(|s| (200..300).contains(&s)))
+        .map(|a| a.part_number.expect("UploadPart carries a part number"))
+        .collect();
+    succeeded.sort_unstable();
+    assert_eq!(succeeded, (1..=parts as u32).collect::<Vec<_>>());
     assert_eq!(t.head_part(KEY, 1).await.parts_count(), Some(parts as i32));
     assert_eq!(
         stored_checksum(&t, KEY).await,
