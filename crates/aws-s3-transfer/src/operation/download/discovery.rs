@@ -295,26 +295,31 @@ async fn discover_obj_with_get_first_part(
 ) -> Result<ObjectDiscovery, error::Error> {
     let mut req_metrics = transfer.start_request(DownloadRequestKind::DiscoveryPart);
     let retry_classify = crate::retry::classify_discovery_retry;
-    let result = crate::retry::retry(req_metrics.metrics_mut(), retry_classify, |_allow_hedge| {
-        let mut builder =
-            copy_fields_to_get_object_request(input, transfer.ctx().s3_client().get_object());
-        if let Some(etag) = etag {
-            builder = builder.if_match(etag);
-        }
-        let checksum = ChecksumCapture::new();
-        let req = builder
-            .set_range(None)
-            .set_part_number(Some(1))
-            .customize()
-            .interceptor(Capture::new().with(&checksum))
-            .config_override(transfer.ctx().bucket_partition_override(input.bucket()));
-        async move {
-            req.send()
-                .await
-                .map(|resp| (resp, checksum))
-                .map_err(|e| crate::retry::GuardError::Inner(error::service_error(e)))
-        }
-    })
+    let result = crate::retry::retry(
+        req_metrics.metrics_mut(),
+        transfer.ctx().handle.runtime.components().sleep_impl(),
+        retry_classify,
+        |_allow_hedge| {
+            let mut builder =
+                copy_fields_to_get_object_request(input, transfer.ctx().s3_client().get_object());
+            if let Some(etag) = etag {
+                builder = builder.if_match(etag);
+            }
+            let checksum = ChecksumCapture::new();
+            let req = builder
+                .set_range(None)
+                .set_part_number(Some(1))
+                .customize()
+                .interceptor(Capture::new().with(&checksum))
+                .config_override(transfer.ctx().bucket_partition_override(input.bucket()));
+            async move {
+                req.send()
+                    .await
+                    .map(|resp| (resp, checksum))
+                    .map_err(|e| crate::retry::GuardError::Inner(error::service_error(e)))
+            }
+        },
+    )
     .instrument(tracing::trace_span!(
         target: crate::telemetry::TARGET_TRANSFER_DOWNLOAD,
         "discover-get-first-part",
@@ -332,21 +337,26 @@ async fn discover_obj_with_head(
 ) -> Result<ObjectDiscovery, crate::error::Error> {
     let mut req_metrics = transfer.start_request(DownloadRequestKind::DiscoveryHead);
     let retry_classify = crate::retry::classify_discovery_retry;
-    let result = crate::retry::retry(req_metrics.metrics_mut(), retry_classify, |_allow_hedge| {
-        let mut builder =
-            copy_fields_to_head_object_request(input, transfer.ctx().s3_client().head_object());
-        if input.range().is_none() {
-            builder = builder.checksum_mode(aws_sdk_s3::types::ChecksumMode::Enabled);
-        }
-        let req = builder
-            .customize()
-            .config_override(transfer.ctx().bucket_partition_override(input.bucket()));
-        async move {
-            req.send()
-                .await
-                .map_err(|e| crate::retry::GuardError::Inner(error::head_object_error(e)))
-        }
-    })
+    let result = crate::retry::retry(
+        req_metrics.metrics_mut(),
+        transfer.ctx().handle.runtime.components().sleep_impl(),
+        retry_classify,
+        |_allow_hedge| {
+            let mut builder =
+                copy_fields_to_head_object_request(input, transfer.ctx().s3_client().head_object());
+            if input.range().is_none() {
+                builder = builder.checksum_mode(aws_sdk_s3::types::ChecksumMode::Enabled);
+            }
+            let req = builder
+                .customize()
+                .config_override(transfer.ctx().bucket_partition_override(input.bucket()));
+            async move {
+                req.send()
+                    .await
+                    .map_err(|e| crate::retry::GuardError::Inner(error::head_object_error(e)))
+            }
+        },
+    )
     .instrument(tracing::trace_span!(
         target: crate::telemetry::TARGET_TRANSFER_DOWNLOAD,
         "discover-head",
@@ -558,25 +568,30 @@ async fn discover_obj_with_get(
     };
     let mut req_metrics = transfer.start_request(DownloadRequestKind::DiscoveryRange);
     let retry_classify = crate::retry::classify_discovery_retry;
-    let result = crate::retry::retry(req_metrics.metrics_mut(), retry_classify, |_allow_hedge| {
-        let mut builder =
-            copy_fields_to_get_object_request(input, transfer.ctx().s3_client().get_object());
-        if let Some(if_match) = if_match {
-            builder = builder.if_match(if_match);
-        }
-        let checksum = ChecksumCapture::new();
-        let req = builder
-            .range(header::Range::bytes(byte_range.clone()))
-            .customize()
-            .interceptor(Capture::new().with(&checksum))
-            .config_override(transfer.ctx().bucket_partition_override(input.bucket()));
-        async move {
-            req.send()
-                .await
-                .map(|resp| (resp, checksum))
-                .map_err(|e| crate::retry::GuardError::Inner(error::service_error(e)))
-        }
-    })
+    let result = crate::retry::retry(
+        req_metrics.metrics_mut(),
+        transfer.ctx().handle.runtime.components().sleep_impl(),
+        retry_classify,
+        |_allow_hedge| {
+            let mut builder =
+                copy_fields_to_get_object_request(input, transfer.ctx().s3_client().get_object());
+            if let Some(if_match) = if_match {
+                builder = builder.if_match(if_match);
+            }
+            let checksum = ChecksumCapture::new();
+            let req = builder
+                .range(header::Range::bytes(byte_range.clone()))
+                .customize()
+                .interceptor(Capture::new().with(&checksum))
+                .config_override(transfer.ctx().bucket_partition_override(input.bucket()));
+            async move {
+                req.send()
+                    .await
+                    .map(|resp| (resp, checksum))
+                    .map_err(|e| crate::retry::GuardError::Inner(error::service_error(e)))
+            }
+        },
+    )
     .instrument(tracing::trace_span!(
         target: crate::telemetry::TARGET_TRANSFER_DOWNLOAD,
         "discover-ranged-get",

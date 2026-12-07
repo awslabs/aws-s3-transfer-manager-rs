@@ -231,13 +231,14 @@ the sole give-up rather than one of two overlapping mechanisms.
 
 ### The contract emitted to the retry loop
 
-`LatencyTracker::guarded(allow_hedge, fut)` wraps one attempt and is the entire seam between hedging
-and retry:
+`LatencyTracker::guarded(sleep_impl, allow_hedge, fut)` wraps one attempt and is the entire seam
+between hedging and retry:
 
 - `allow_hedge` **false**, or cold, or budget drained → run `fut` untimed. It can only fail with its
   inner error (`GuardError::Inner`).
-- otherwise → run `fut` under `tokio::time::timeout(deadline)`. On elapse: drop the future, charge the
-  budget, record the timeout, return `GuardError::DeadlineExceeded(deadline)`.
+- otherwise → race `fut` against `sleep_impl.sleep(deadline)`, polling `fut` first; `sleep_impl` is
+  the runtime's sleep ([runtime.md](./runtime.md#sleep-precedence)). On elapse: drop the future,
+  charge the budget, record the timeout, return `GuardError::DeadlineExceeded(deadline)`.
 - on success (either path) → record the latency, which warms the controller and replenishes the
   budget.
 

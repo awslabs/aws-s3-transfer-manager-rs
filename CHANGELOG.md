@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A `sleep_impl` set on the S3 client configuration (`SdkConfig` or `aws_sdk_s3::config::Builder`) also
+  drives the transfer manager's retry backoff and the deadline after which it cancels and reissues a
+  slow download request. Both previously used Tokio's timer directly, so an injected sleep did not
+  apply to them. With no `sleep_impl` configured, the transfer manager installs a Tokio sleep on the
+  S3 client it builds.
 - The `Display` of a failed HeadObject includes the HTTP status: `(404: NotFound)`, or `(403)` when
   there is no error code. A HEAD response has no body, so S3 sends no code for most failures. Other
   operations display as before.

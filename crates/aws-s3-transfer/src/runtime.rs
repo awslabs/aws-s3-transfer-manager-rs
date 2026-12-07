@@ -29,6 +29,7 @@ pub(crate) mod platform;
 pub(crate) mod sizing;
 pub(crate) mod sync;
 
+use aws_sdk_s3::config::{AsyncSleep, SharedAsyncSleep, Sleep};
 use aws_smithy_runtime_api::client::http::SharedHttpClient;
 
 use crate::runtime::sync::SubmissionGuard;
@@ -88,10 +89,13 @@ pub(crate) struct RuntimeHttpOptions {
 
 /// Components provided by the execution runtime to the rest of the system.
 ///
-/// The runtime populates these based on its execution model.
-#[derive(Debug, Clone, Default)]
+/// The runtime populates these based on its execution model, except the sleep,
+/// which configuration resolves before the runtime is constructed.
+#[derive(Debug, Clone)]
 pub(crate) struct RuntimeComponents {
     http_client: Option<SharedHttpClient>,
+    /// Sleep behind the retry backoff and the download hedge deadline.
+    sleep_impl: SharedAsyncSleep,
     /// When true, file I/O runs directly on the calling thread: managed
     /// threads, and wasm targets, whose threads are unavailable or cooperative.
     /// When false, file I/O is offloaded via spawn_blocking (shared runtimes).
@@ -107,6 +111,11 @@ impl RuntimeComponents {
         self.http_client.as_ref()
     }
 
+    /// Sleep for the retry backoff and the download hedge deadline.
+    pub(crate) fn sleep_impl(&self) -> &SharedAsyncSleep {
+        &self.sleep_impl
+    }
+
     /// Whether file I/O should run directly on the calling thread.
     pub(crate) fn direct_io(&self) -> bool {
         self.direct_io
@@ -117,13 +126,27 @@ impl RuntimeComponents {
         self.direct_body_io
     }
 
+    /// Offloads file I/O to the blocking pool and supplies no HTTP client.
+    pub(crate) fn offloaded(sleep_impl: SharedAsyncSleep) -> Self {
+        Self {
+            http_client: None,
+            sleep_impl,
+            direct_io: false,
+            direct_body_io: false,
+        }
+    }
+
     /// Enables direct transfer reads, and direct body reads only for owned HTTP.
     #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn managed(http_client: Option<SharedHttpClient>) -> Self {
+    pub(crate) fn managed(
+        http_client: Option<SharedHttpClient>,
+        sleep_impl: SharedAsyncSleep,
+    ) -> Self {
         Self {
             direct_io: true,
             direct_body_io: http_client.is_some(),
             http_client,
+            sleep_impl,
         }
     }
 
@@ -131,11 +154,33 @@ impl RuntimeComponents {
     /// targets where blocking offload cannot keep a read off the polling
     /// thread: wasip1 and wasip2 cannot spawn the threads a blocking pool
     /// needs, and wasip3's cooperative threads run one at a time.
-    pub(crate) fn inline_io() -> Self {
+    pub(crate) fn inline_io(sleep_impl: SharedAsyncSleep) -> Self {
         Self {
             direct_io: true,
             direct_body_io: true,
             http_client: None,
+            sleep_impl,
         }
+    }
+}
+
+/// The sleep used when the S3 client configuration sets none.
+pub(crate) fn default_sleep() -> SharedAsyncSleep {
+    SharedAsyncSleep::new(TokioSleep)
+}
+
+/// A Tokio timer registered with the Tokio runtime current when
+/// [`sleep`](AsyncSleep::sleep) is called, following that runtime's clock,
+/// including a paused one.
+///
+/// # Panics
+///
+/// `sleep` panics when called outside a Tokio runtime with time enabled.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct TokioSleep;
+
+impl AsyncSleep for TokioSleep {
+    fn sleep(&self, duration: std::time::Duration) -> Sleep {
+        Sleep::new(tokio::time::sleep(duration))
     }
 }

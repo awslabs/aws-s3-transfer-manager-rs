@@ -1289,36 +1289,45 @@ impl UploadTransfer {
             .observability
             .start_request(&self.inner.ctx, UploadRequestKind::UploadPart);
         let retry_classify = crate::retry::classify_upload_part_retry;
-        let result = crate::retry::retry(req_metrics.metrics_mut(), retry_classify, |_hedge| {
-            let body = sdk_body
-                .try_clone()
-                .expect("UploadPart SdkBody must be retryable");
-            let req = copy_fields_to_upload_part_request(
-                &self.inner.request,
-                self.inner
-                    .ctx
-                    .s3_client()
-                    .upload_part()
-                    .upload_id(&upload_id)
-                    .part_number(part_num_i32)
-                    .content_length(content_length)
-                    .body(ByteStream::new(body)),
-                checksum.as_ref(),
-            );
-            async move {
-                req.customize()
-                    .config_override(self.inner.ctx.upload_override(self.inner.request.bucket()))
-                    .disable_payload_signing()
-                    .send()
-                    .instrument(tracing::trace_span!(
-                        target: crate::telemetry::TARGET_TRANSFER_UPLOAD,
-                        "send-upload-part",
-                        part_number,
-                    ))
-                    .await
-                    .map_err(|e| crate::retry::GuardError::Inner(crate::error::service_error(e)))
-            }
-        })
+        let result = crate::retry::retry(
+            req_metrics.metrics_mut(),
+            self.inner.ctx.handle.runtime.components().sleep_impl(),
+            retry_classify,
+            |_hedge| {
+                let body = sdk_body
+                    .try_clone()
+                    .expect("UploadPart SdkBody must be retryable");
+                let req = copy_fields_to_upload_part_request(
+                    &self.inner.request,
+                    self.inner
+                        .ctx
+                        .s3_client()
+                        .upload_part()
+                        .upload_id(&upload_id)
+                        .part_number(part_num_i32)
+                        .content_length(content_length)
+                        .body(ByteStream::new(body)),
+                    checksum.as_ref(),
+                );
+                async move {
+                    req.customize()
+                        .config_override(
+                            self.inner.ctx.upload_override(self.inner.request.bucket()),
+                        )
+                        .disable_payload_signing()
+                        .send()
+                        .instrument(tracing::trace_span!(
+                            target: crate::telemetry::TARGET_TRANSFER_UPLOAD,
+                            "send-upload-part",
+                            part_number,
+                        ))
+                        .await
+                        .map_err(|e| {
+                            crate::retry::GuardError::Inner(crate::error::service_error(e))
+                        })
+                }
+            },
+        )
         .instrument(tracing::trace_span!(
             target: crate::telemetry::TARGET_TRANSFER_UPLOAD,
             "upload-part",
@@ -1475,32 +1484,41 @@ impl UploadTransfer {
             .observability
             .start_request(&self.inner.ctx, UploadRequestKind::PutObject);
         let retry_classify = crate::retry::classify_upload_part_retry;
-        let result = crate::retry::retry(req_metrics.metrics_mut(), retry_classify, |_hedge| {
-            let body = sdk_body
-                .try_clone()
-                .expect("PutObject SdkBody must be retryable");
-            let put_req = copy_fields_to_put_object_request(
-                &self.inner.request,
-                self.inner
-                    .ctx
-                    .s3_client()
-                    .put_object()
-                    .body(ByteStream::new(body)),
-            );
-            async move {
-                put_req
-                    .customize()
-                    .config_override(self.inner.ctx.upload_override(self.inner.request.bucket()))
-                    .disable_payload_signing()
-                    .send()
-                    .instrument(tracing::trace_span!(
-                        target: crate::telemetry::TARGET_TRANSFER_UPLOAD,
-                        "send-put-object",
-                    ))
-                    .await
-                    .map_err(|e| crate::retry::GuardError::Inner(crate::error::service_error(e)))
-            }
-        })
+        let result = crate::retry::retry(
+            req_metrics.metrics_mut(),
+            self.inner.ctx.handle.runtime.components().sleep_impl(),
+            retry_classify,
+            |_hedge| {
+                let body = sdk_body
+                    .try_clone()
+                    .expect("PutObject SdkBody must be retryable");
+                let put_req = copy_fields_to_put_object_request(
+                    &self.inner.request,
+                    self.inner
+                        .ctx
+                        .s3_client()
+                        .put_object()
+                        .body(ByteStream::new(body)),
+                );
+                async move {
+                    put_req
+                        .customize()
+                        .config_override(
+                            self.inner.ctx.upload_override(self.inner.request.bucket()),
+                        )
+                        .disable_payload_signing()
+                        .send()
+                        .instrument(tracing::trace_span!(
+                            target: crate::telemetry::TARGET_TRANSFER_UPLOAD,
+                            "send-put-object",
+                        ))
+                        .await
+                        .map_err(|e| {
+                            crate::retry::GuardError::Inner(crate::error::service_error(e))
+                        })
+                }
+            },
+        )
         .instrument(tracing::trace_span!(
             target: crate::telemetry::TARGET_TRANSFER_UPLOAD,
             "put-object",
