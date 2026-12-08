@@ -607,7 +607,8 @@ the name `photos` itself, so delete mode leaves the link alone.
 
 | Following | Run 1 | Run 2 | Settles? |
 |---|---|---|---|
-| off (case C) | remove the link | download `photos/a.jpg` | yes |
+| off, delete mode on (case C) | remove the link | download `photos/a.jpg` | yes |
+| off, delete mode off (case C) | hold `photos/a.jpg` | hold `photos/a.jpg` | no |
 | on | hold `photos/a.jpg` | hold `photos/a.jpg` | no |
 
 With following on, every run reports `photos/a.jpg` as `skipped-unknown` and ends `Warned`. This
@@ -628,7 +629,8 @@ hold.
 
 **Setup.** This is a download with following on and delete mode on. The local folder has
 `real/x.txt`, and a link `photos` that points at `real`. The filter excludes `photos`. The bucket
-has no key under `real`. It may hold `photos/x.txt`, but the filter excludes that key too.
+has no key under `real`. It may hold `photos/x.txt`, and the hold on the excluded link keeps that
+key from being written.
 
 **What each side yields.**
 
@@ -668,7 +670,8 @@ nothing. A caller who wants `real` kept excludes `real` too.
 
 **What sync does.** This change happens after the run starts, so it is outside this design
 (section 1). The scan never saw `z/link`, so no hold stands on `real`, and the delete of
-`real/x.txt` may go out. When the walk follows a link the scan never named, sync marks the plan
+`real/x.txt` may go out. When the walk follows a link the scan never named, sync holds the link's
+names from then on. When the merge already reached one of those names, sync also marks the plan
 incomplete, and the run ends `Warned`. Sync does nothing more for this case. The next run's scan
 finds `z/link`, holds `real`, and keeps `real/x.txt`.
 
@@ -728,8 +731,10 @@ The rules for a link the walk does not resolve also govern the writes a download
 mode on or off (D2). A write and a delete on one name have to agree about what the name is. The
 decisions below meet **FR-Enum-4**, **FR-Enum-14** and **FR-Enum-15** in
 [`functional-spec.md`](functional-spec.md). Two keys that differ only in case (**FR-Fail-8**), and a
-key that leaves the root through its own path (**FR-Root-8**), stay outside this design. A key whose
-name matches a link's name only without regard to case is inside it (case I).
+key that leaves the root through its own path (**FR-Root-8**), stay outside this design. A
+download key under a link's name that matches only without regard to case is inside it (case I).
+A download key whose own name matches a link that way replaces the link as it would replace a file
+of that name, and FR-Fail-8 covers that.
 
 The design reads the local tree as it stands when the run starts. Changes another program makes
 to the tree during the run stay outside this design: a link that appears, moves or goes away, or a
@@ -824,14 +829,15 @@ walk's rules: the same filter, the same loop check (D8), and no resolution of an
 (D2). It turns each link into names the way D4 says. A directory the scan cannot open can still
 let a key resolve through it, as a directory with execute permission and no read permission does.
 A link inside that directory stays unknown, so the scan gives up there, and every local delete
-stays, as past the bound (D5). The run warns and names the directory.
+stays, as past the bound (D5). The run warns and names the directory. A root that does not exist
+yet holds no links, so the run starts no scan of it.
 
 The merge does not wait for the scan. Downloads start as the merge decides them, so the first
 transfer starts as promptly as before (**NFR-Lat-1**). Local deletes wait for the scan.
 Each delete the merge decides before the scan ends goes into a waiting list. When the scan ends,
 the run checks each waiting delete against the scan's names. A delete under a name reads as unknown
 and reports as `skipped-unknown`. Every other waiting delete goes out. From then on the merge holds
-the scan's names as D4 says, and new deletes go out at once.
+the scan's names as D4 says, and new deletes join the batches as usual.
 
 Once 1,024 deletes wait, the merge pauses until the scan ends. The merge checks the count between
 its batches of 64 keys, so one batch can add up to 63 more, and at most 1,087 deletes wait. That
@@ -839,7 +845,9 @@ pause is a fourth watermark beside execution's D11. A download held behind a wai
 removal (execution's D12) waits for the scan too. In those two cases a transfer waits for the scan,
 and in no other.
 
-The scan costs one `readdir` for each directory and one `stat` for each link. On Linux and macOS
+The scan reads depth first, so its list of unread directories holds only those along one path,
+and never a whole level of the tree (**NFR-Mem-1**). The scan costs one `readdir` for each directory
+and one `stat` for each link. On Linux and macOS
 `readdir` reports each entry's type, so the scan never stats a regular file. The walk calls `stat`
 on every file, so the scan costs less than the walk. The `walk_sync_link_scan` group in
 `benches/walk.rs` measures both on a balanced tree. There the scan costs about 0.6 of the walk,
@@ -852,8 +860,8 @@ The tree alone decides each delete, so every run over one tree decides the same 
 delete mode off, nothing deletes, so the run starts no scan.
 
 The scan covers each link that stands when the scan reads its directory. A link another program
-creates later in the run is out of scope (case M). A followed link the scan never named only marks
-the plan incomplete.
+creates later in the run is out of scope (case M). When the walk follows a link the scan never
+named, sync holds its names, and marks the plan incomplete if the merge already reached one.
 
 A dry run starts the scan too, because the scan changes decisions. A real download with following
 on can still write through a link before its walk reads the link's target, and a dry run writes
@@ -968,20 +976,19 @@ The side that holds decides what stops:
 The merge releases a stretch once it passes the name. A hold therefore costs memory only while the
 merge sits before the end of the name's range. A dangling link on a download with following on adds
 a stretch over only the keys below its name. A download can then still land at the name itself
-(D7). Each stretch also records what caused it, so a held key's event can say why (**FR-Obs-1**).
-For brevity, the excerpts in this section show `Stretch` with its `under` field only. The full type
-also carries the cause, and a form that covers only the keys below a name.
+(D7). A held key reports as unknown, with no record of which hold caused it.
+A hold on only the keys below a name is kept apart, in `Stretches::below`.
 
 ### Where each hold comes from
 
 ```
    link                            held on           names held                added in
    ────                            ───────           ──────────                ────────
-   not followed, upload            the source        its own name              take_source
-   not followed, download          the destination   its own name              take_destination
+   not followed, upload            the source        its own name              Side::take_holding
+   not followed, download          the destination   its own name              Side::take_holding
    excluded by the filter          its side          its own name              Walk::next
    dangling or endless, upload     the source        its own name              cost_of
-   dangling or endless, download   the destination   the keys below its name   cost_of         
+   dangling or endless, download   the destination   the keys below its name   cost_of
    in a loop                       its side          the keys below its name   cost_of
    target cannot be read           its side          its own name              cost_of
    followed, delete mode on        the source        own name, target, chain   accept_link_scan
@@ -1034,10 +1041,11 @@ The destination's branch mirrors the condition and adds its own stretch.
 ### Naming what a followed link reaches
 
 The link scan is a second `FsWalk` over the destination root, with the walk's follow setting and
-filter. It runs as its own work item and yields no entries to the merge. `FsWalk` records each link
-it follows during one `next` call. The scan turns each link into names after every call, including a
-call that returns an error. A name comes in one of two kinds, because the merge reaches the two at
-different points:
+filter. It runs as its own work item and yields no entries to the merge. Each work item reads one
+batch of directories with `read_dirs`, and `FsWalk` records each link the batch follows. The scan
+then turns those links into names. A batch that meets a directory it cannot open gives up before it
+names any link. A name comes in one of two kinds, because the merge reaches the two at different
+points:
 
 ```rust
 pub(crate) enum AliasedName {
@@ -1085,16 +1093,16 @@ The walk tracks where the run stands with its scan:
 enum Links {
     // No scan: the run deletes nothing through a link, and the walk drops the links it follows.
     NoScan,
-    // The scan is still reading. `followed` keeps each link the walk follows now.
-    Scanning { namer: LinkNamer, followed: Vec<FollowedLink> },
-    // The scan ended. `seen` holds its link paths and `names` its names, both sorted.
-    Scanned { namer: LinkNamer, seen: Vec<PathBuf>, names: Vec<String> },
+    // The scan is still reading. `names` holds the names the walk's links reach, sorted.
+    Scanning { namer: LinkNamer, names: Vec<String> },
+    // The scan ended. `names` holds every name the run holds for links, sorted.
+    Scanned { namer: LinkNamer, names: Vec<String> },
 }
 ```
 
-When the scan ends and the merge is back in `State`, the run hands the scan to the walk. The walk
-names the links in `followed` that the scan missed, holds every name on the source side, and returns
-the names sorted. The run keeps each waiting delete the returned names cover, and it sends the rest:
+The walk names each link it follows as it follows it. When the scan ends and the merge is back in
+`State`, the run hands the scan to the walk. The walk merges its names with the scan's, holds every
+name on the source side, and returns the names sorted. The run keeps each waiting delete the returned names cover, and it sends the rest:
 
 ```rust
 let names = walk.accept_link_scan(scan);
