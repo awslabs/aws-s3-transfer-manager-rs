@@ -1416,6 +1416,31 @@ async fn a_scan_that_ends_last_still_settles_before_the_run_ends() {
     );
 }
 
+// A download into a folder that does not exist yet has no links to scan. The run keeps no local
+// delete back for a scan that could not open the folder.
+#[cfg_attr(miri, ignore)]
+#[tokio::test]
+async fn a_destination_that_does_not_exist_yet_gives_the_scan_nothing_to_give_up_on() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir
+        .path()
+        .canonicalize()
+        .expect("canonical dir")
+        .join("not-there-yet");
+    let (t, ctx, rx) = downloading_into_walking(
+        &root,
+        a_bucket_to_download(&["a.txt"], 1_600_000_000),
+        DeleteMode::On,
+        Walker::builder().follow_symlinks(true).build(),
+    );
+    run_managed(&t, &ctx, rx).await;
+    assert!(root.join("a.txt").exists(), "the download did not arrive");
+    assert!(
+        !t.inner.state.lock().snapshot().past_link_bound,
+        "the run kept every local delete back for a folder that did not exist"
+    );
+}
+
 // The link scan reads `z/link`, which points at `real`, and ends before the merge reaches `real/`.
 // The walk then holds `real`, so the merge never decides to delete `real/x.txt`.
 #[cfg(unix)]

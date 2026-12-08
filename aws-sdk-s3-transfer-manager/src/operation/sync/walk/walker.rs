@@ -104,7 +104,10 @@ impl Walker {
         let local = LocalDestination::new(self.local_walk(ctx.local_root), &root);
         let mut walk = Walk::new(remote, local).with_roots(None, Some(root.clone()));
         walk.checks_transfers = !self.follow_symlinks;
-        if delete_mode == DeleteMode::On && self.follow_symlinks {
+        // A root that does not exist yet holds no links, so the run starts no scan of it. A scan
+        // would fail to open the root and keep every local delete back for nothing.
+        let absent = walk.dst.stream.absent;
+        if delete_mode == DeleteMode::On && self.follow_symlinks && !absent {
             walk.link_scan = Some(LinkScan::new(self, &root));
             walk.links = Links::Scanning {
                 namer: LinkNamer::new(&root),
