@@ -24,9 +24,10 @@
 //
 // The model leaves out changes another program makes to the tree after the run starts. Sync does
 // not handle those. The model also leaves out refused deletes, transfers other than one held
-// download, cancel, read failures other than the unlisted folder of unrecorded_links, and the
-// byte order of keys. Each name covers a set of keys that init picks. The code finds that set
-// with the parent-directory check in names_cover.
+// download, cancel, read failures, and the byte order of keys. For the folder unrecorded_links
+// cannot list, the model keeps the scan's give-up and leaves out the walk's own read failure.
+// Each name covers a set of keys that init picks. The code finds that set with the
+// parent-directory check in names_cover.
 module SyncLinkDeletes {
   const Keys: Set[int]         // destination-only local keys, in merge order: 1..N
   const LinkIds: Set[str]      // links that may stand in the tree
@@ -49,8 +50,10 @@ module SyncLinkDeletes {
     walkAt: str -> int,       // the merge position at which the walk follows each link
     kind: str -> str,         // unrecorded_links: "plain", "special" for a link to a pipe or socket, or "locked" for a link in a folder nobody can list
     rootSpell: str,           // root_via_link: "plain", or "link_dotdot" for a root such as data/via/..
-    heldBehind: Set[int],     // held_download: keys with a download waiting behind their removal
+    heldBehind: Set[int],     // held_download: keys with a download claimed and held behind their removal
     fanout: int,              // cost: folders per folder, two levels deep
+    inBucket: Set[int],       // unrecorded_links: local keys the bucket also holds, so no delete
+    lockedDir: bool,          // unrecorded_links: a folder nobody can list, with no link inside
   }
   type Merge = {
     pos: int,                 // the next key to pair, or N+1
@@ -103,8 +106,9 @@ module SyncLinkDeletes {
   val AllNames = NamesOf(tree.links)
   val Protected = CoveredBy(AllNames)
   val TreePastBound = AllNames.size() > Bound
-  val KeepAll = TreePastBound or tree.links.exists(l => tree.kind.get(l) == "locked")
-  val Expected: Set[int] = if (KeepAll) Set() else Keys.exclude(Protected)
+  val KeepAll =
+    TreePastBound or tree.lockedDir or tree.links.exists(l => tree.kind.get(l) == "locked")
+  val Expected: Set[int] = if (KeepAll) Set() else Keys.exclude(Protected).exclude(tree.inBucket)
 
   // unrecorded_links: which links the walk and the scan record as followed. fs.rs pushes a
   // FollowedLink for a link to a special file, as for a link to a regular file. Nobody follows a
@@ -137,6 +141,9 @@ module SyncLinkDeletes {
     nondet rootSpell = (if (In("root_via_link")) Set("plain", "link_dotdot") else Set("plain")).oneOf()
     nondet heldBehind = (if (In("held_download")) Keys.powerset() else Set(Set())).oneOf()
     nondet fanout = (if (In("cost")) Set(2, 3) else Set(2)).oneOf()
+    // unrecorded_links also picks keys the bucket holds, so a run can have no delete waiting.
+    nondet inBucket = (if (In("unrecorded_links")) Keys.powerset() else Set(Set())).oneOf()
+    nondet lockedDir = (if (In("unrecorded_links")) Set(false, true) else Set(false)).oneOf()
     all {
       tree' = {
         links: if (Small) Set() else links,
@@ -147,6 +154,8 @@ module SyncLinkDeletes {
         rootSpell: rootSpell,
         heldBehind: heldBehind,
         fanout: fanout,
+        inBucket: inBucket,
+        lockedDir: lockedDir,
       },
       merge' = { pos: 1, accounted: false, walkIn: "state", budget: 0, decided: Set() },
       // Walker::downloading: delete mode on and following on start a scan.
@@ -161,7 +170,9 @@ module SyncLinkDeletes {
   //---------------------------------------------------------------------------------------------
   // walk.rs Walk::add_alias_hold and pass_link_bound, applied to a set of names at once. Each new
   // name takes one slot. A name past the last slot passes the bound.
-  // The result is (gap, everything, aliasCount, pastBound).
+  // The result is (gap, everything, aliasCount, pastBound). At Settle, the scan read every link
+  // the walk followed, so a union past the bound already set scan.tooMany, and the past-bound
+  // branch here runs only from NoteFollowed.
   def HoldAll(ns: Set[str]): (Set[str], bool, int, bool) =
     if (walk.pastBound) (walk.gap, walk.everything, walk.aliasCount, walk.pastBound)
     else if (walk.aliasCount + ns.size() > Bound) (walk.gap.union(ns), true, Bound, true)
@@ -187,8 +198,9 @@ module SyncLinkDeletes {
     val kept = if (h._4) dels.waiting else dels.waiting.intersect(CoveredBy(heldNames))
     // held_download: fail_held records a failure for each held download.
     val fails = kept.intersect(tree.heldBehind) != Set()
-    // The failure goes through keep_or_stop, so Abort stops the run.
-    val stops = fails
+    // The failure goes through keep_or_stop, so Abort stops the run. The variant no_abort records
+    // the failure and keeps going.
+    val stops = fails and not(Mutated("no_abort"))
     all {
       not(runState.done),
       SettleReady,
@@ -210,9 +222,10 @@ module SyncLinkDeletes {
 
   //---------------------------------------------------------------------------------------------
   // After settle, transfer.rs SyncTransfer::poll_work dispatches in this order:
-  //   dispatch_scan, dispatch_merge, the children, dispatch_deletes, check_terminal.
-  // The model leaves out the children. Each dispatch below is enabled only when every earlier one
-  // hands out nothing. A stopped run hands out none of them.
+  //   dispatch_scan, dispatch_merge, the children, dispatch_deletes, dispatch_cancel,
+  //   dispatch_reap, check_terminal.
+  // The model leaves out the children, cancel and reap. Each dispatch below is enabled only when
+  // every earlier one hands out nothing. A stopped run hands out none of them.
 
   // transfer.rs dispatch_scan. The scan goes before the merge.
   val ScanCan = and {
@@ -223,7 +236,9 @@ module SyncLinkDeletes {
   }
 
   // transfer.rs dispatch_merge. It pauses on a full delete batch. It also pauses when LowWater
-  // deletes wait for the scan, which Deletes::held_for_links marks.
+  // deletes wait for the scan, which Deletes::held_for_links marks. The code has two more pauses,
+  // on waiting transfers and on deletes in flight. The model leaves those out, because each ends
+  // when its work returns.
   val MergeCan = and {
     not(runState.stopped),
     merge.walkIn == "state",
@@ -269,12 +284,14 @@ module SyncLinkDeletes {
   }
 
   // state.rs is_execution_complete and transfer.rs check_terminal. A stopped run ends once its
-  // work items return, and drops what waits.
+  // work items return, and drops what waits. check_terminal runs at the end of poll_work, and also
+  // at the end of each work item, where no settle runs first. So is_execution_complete waits until
+  // settle took the scan. The variant end_before_settle leaves that check out.
   action Finish = all {
-    not(runState.done), not(SettleReady), not(ScanCan), not(MergeCan), not(DeleteCan),
+    not(runState.done), not(MergeCan), not(DeleteCan),
     merge.walkIn == "state",
     merge.accounted or runState.stopped,
-    scan.scanIn != "item",
+    scan.scanIn == "taken" or (Mutated("end_before_settle") and scan.scanIn == "state"),
     dels.inFlight == Set(),
     runState.stopped or dels.waiting == Set(),
     dels' = { ...dels, waiting: Set() },
@@ -287,7 +304,8 @@ module SyncLinkDeletes {
 
   // walk.rs Walk::note_followed, for the links the walk follows before it pairs the key at
   // position p. While the scan reads, the walk records each name once, and the bound counts
-  // names. After the scan, the walk holds each name the run does not hold yet.
+  // names. After the scan, the walk holds each name the run does not hold yet. In the model the
+  // scan reads every link the walk follows, so that branch finds no new name.
   // The result is (walkNames, gap, everything, aliasCount, pastBound).
   def NoteFollowed(p: int): (Set[str], Set[str], bool, int, bool) = {
     val ls = tree.links.filter(l => tree.walkAt.get(l) == p and Recorded(l))
@@ -322,7 +340,8 @@ module SyncLinkDeletes {
         ...merge,
         accounted: past,
         decided:
-          if (past or HeldKeys(w._2, w._3).contains(merge.pos)) merge.decided
+          if (past or tree.inBucket.contains(merge.pos) or HeldKeys(w._2, w._3).contains(merge.pos))
+            merge.decided
           else merge.decided.union(Set(merge.pos)),
         pos: if (past) merge.pos else merge.pos + 1,
         budget: merge.budget - 1,
@@ -350,7 +369,9 @@ module SyncLinkDeletes {
     nondet s = ScanSees.exclude(scan.scanRead).powerset().filter(s => s == Set() implies ScanSees == Set()).oneOf()
     val r = scan.scanRead.union(s)
     val ns = scan.scanNames.union(NamesOf(s.filter(l => Recorded(l))))
-    val locked = s.exists(l => tree.kind.get(l) == "locked")
+    // The scan meets a folder it cannot list through a locked link, or at the first item when the
+    // tree has such a folder with no link inside.
+    val locked = tree.lockedDir or s.exists(l => tree.kind.get(l) == "locked")
     val over = ns.size() > Bound or locked
     all {
       scan.scanIn == "item",
@@ -385,13 +406,19 @@ module SyncLinkDeletes {
   //---------------------------------------------------------------------------------------------
   // root_via_link: where the walk read, and where deletes act. The walk opens the root as the
   // system resolves it. key.rs local_path_strict cleans only the key and joins it to the root as
-  // spelled, so each delete resolves the root the same way.
+  // spelled, so each delete resolves the root the same way. The variant clean_root cleans the
+  // joined path as text, which drops `via/..`. ActBase and ScanPeakQueue below are formulas read
+  // off the code by hand, and no action changes them, so their rules check those formulas only.
   val WalkBase = if (tree.rootSpell == "link_dotdot") "via_target_parent" else "root"
-  val ActBase = WalkBase
+  val ActBase =
+    if (tree.rootSpell == "link_dotdot" and Mutated("clean_root")) "text_parent" else WalkBase
 
   // cost: the scan's peak list of folders on a tree two levels deep. fs.rs read_dir_batch takes
-  // the folder it added last, so the list holds the unread folders along one path.
-  val ScanPeakQueue = 2 * tree.fanout
+  // the folder it added last, so the list holds the unread folders along one path: the root's
+  // other children, and the children of the folder being read. The variant breadth_first takes
+  // the oldest folder, so the list holds the whole second level.
+  val ScanPeakQueue =
+    if (Mutated("breadth_first")) tree.fanout * tree.fanout else 2 * tree.fanout - 1
 
   //---------------------------------------------------------------------------------------------
   // Rules.
@@ -410,6 +437,10 @@ module SyncLinkDeletes {
   val BoundFromTreeAlone =
     (runState.done and not(runState.stopped)) implies (walk.pastBound iff KeepAll)
 
+  // A run that ends without a stop has settled the link scan, so it recorded the bound and kept
+  // what the scan found.
+  val ScanSettledAtEnd = (runState.done and not(runState.stopped)) implies walk.phase == "Scanned"
+
   // Every order of work items deletes the keys that the tree alone picks.
   val SameDeletesInEveryOrder =
     (runState.done and not(runState.stopped)) implies dels.deleted == Expected
@@ -420,7 +451,7 @@ module SyncLinkDeletes {
   // held_download: under Abort, no delete goes out after the run recorded a failure.
   val AbortSendsNothingAfterFailure = not(runState.sentAfterFail)
 
-  // cost: the scan's queue grows with the tree's depth, and stays flat as the tree grows wider.
+  // cost: the scan holds the folders along one path, and never a whole level of the tree.
   val ScanQueueWithinDepth = ScanPeakQueue <= 2 * tree.fanout
 
   // Every run ends. A run that stops with no step out also breaks this rule, because Quint's TLC

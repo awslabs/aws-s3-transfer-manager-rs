@@ -1,7 +1,8 @@
 // -*- mode: Bluespec; -*-
 // A model of the merge in walk.rs Walk::next, and where each act the merge decides lands on disk.
-// It covers links.md cases A, B, C, I and L. Scenario "own_name" adds cases G, J and K, which cover
-// what a link at a key's own name counts as. SyncLinkDeletes.qnt covers the delete queue and the
+// It covers links.md cases A, B, C and I, and the part of case L about the excluded link itself.
+// Scenario "own_name" adds cases G and K, which cover what a link at a key's own name counts as
+// on a download. SyncLinkDeletes.qnt covers the delete queue and the
 // link scan.
 //
 // Each action points to the Rust code it describes. Paths are under aws-sdk-s3-transfer-manager/src/.
@@ -14,8 +15,12 @@
 // The model leaves out the delete queue and the link scan's timing. Here the scan is done before
 // the merge starts. The model also leaves out a link to a target inside the root, a link to a
 // regular file, refused removals, a removed link changing the disk within the run, names like
-// `link.txt` that sort between `link` and `link/`, and read failures other than a link that `stat`
-// answers ENOTDIR.
+// `link.txt` that sort between `link` and `link/`, read failures other than a link that `stat`
+// answers ENOTDIR, a link to a socket, FIFO or device, and the walk errors the run records as
+// failures. A `case` link yields nothing at its own spelling, so the model checks only the write
+// half of case I. No act the path check applies to lands under a link the merge does not hold, so
+// the check before a local delete or an upload read never stops an act here. Only the check
+// before a download write does.
 module SyncLinkMerge {
   const T: int                // how many top-level names the tree has
   const Scenario: str         // "none", or "own_name": what a link at a key's own name counts as
@@ -34,7 +39,7 @@ module SyncLinkMerge {
   // Scenario "own_name" adds these kinds:
   //   loop              a link to a folder that holds the root
   //   dangling          a link to nothing
-  //   endless           a link into an endless chain of links
+  //   endless           a link into an endless chain of links, as unix reports it with ELOOP
   //   enotdir           a link through a file, such as `a.txt/`, which `stat` answers ENOTDIR
   pure val LinkKinds = Set("link", "excl", "case", "loop", "dangling", "endless", "enotdir")
   pure val ReachesNothing = Set("dangling", "endless", "enotdir")
@@ -85,9 +90,13 @@ module SyncLinkMerge {
 
   // The hold a walk error leaves on the destination, in operation/sync/walk.rs cost_of. A loop and a
   // link that reaches nothing hold only the keys below the name. FsWalk::read_dir files a link that
-  // stat answers ENOTDIR as a link that reaches nothing.
+  // stat answers ENOTDIR as a link that reaches nothing. The variant enotdir_unreadable files it
+  // as an unreadable target, which holds the name too. The variant no_below_hold drops the hold on
+  // the keys below.
   pure def WalkHold(t: int, k: int -> str): Set[Key] =
-    if (k.get(t).in(Set("loop").union(ReachesNothing))) Below(t)
+    if (k.get(t) == "enotdir" and Mut("enotdir_unreadable")) NameAndBelow(t)
+    else if (Mut("no_below_hold")) Set()
+    else if (k.get(t).in(Set("loop").union(ReachesNothing))) Below(t)
     else Set()
 
   // The bucket listing. The filter excludes a link's own name on both sides, so the bucket key at
@@ -114,9 +123,10 @@ module SyncLinkMerge {
     nondet f = Set(false, true).oneOf()
     nondet d = Set(false, true).oneOf()
     nondet m = (if (Own) Set("default", "no_overwrite") else Set("default")).oneOf()
-    // A link that matches only by case is a download risk. On an upload, it is a case clash
-    // between two keys, which FR-Fail-8 in the sync design covers. In scenario own_name, the links
-    // at a key's own name are download cases.
+    // A link that matches only by case is a download risk. On an upload, the bucket key differs
+    // byte for byte from every key the local side yields, so deleting it is an ordinary
+    // destination-only delete. In scenario own_name, the links at a key's own name are download
+    // cases.
     nondet k = setOfMaps(Tops,
       if (w == "download")
         Set("none", "file", "dir", "link", "excl", "case")
@@ -177,9 +187,12 @@ module SyncLinkMerge {
   // The skips in Walk::next, in the order the code tries them. The merge skips past an excluded
   // link only at the merge position. The variant skip_eagerly skips past it at once.
   val G1 = not(SFin) and SH.ob == "excluded" and (Le or Mut("skip_eagerly"))
+  // The variant pair_excluded_dst pairs a destination excluded link as a plain key.
   val G2 = not(DFin) and DH.ob == "excluded" and (Ge or Mut("skip_eagerly"))
+    and not(Mut("pair_excluded_dst"))
   val G3 = not(SFin) and SH.ob == "linkdir" and Le
-  val G4 = not(DFin) and DH.ob == "linkdir" and Ord == "gt"
+  // The variant no_skip_linkdir_dst pairs a destination link to a folder as a plain key.
+  val G4 = not(DFin) and DH.ob == "linkdir" and Ord == "gt" and not(Mut("no_skip_linkdir_dst"))
   val Busy = not(done) and not(SFin and DFin)
   val NoSkip = not(G1) and not(G2) and not(G3) and not(G4)
 
@@ -249,8 +262,10 @@ module SyncLinkMerge {
   action PairDestinationOnly = {
     val e = DH
     val ans = Answer(sgap, e.key)
+    // The variant keep_unfollowed never deletes an unfollowed link.
     val op =
-      if (ans == "absent" and delMode) { if (way == "upload") "delete_bucket" else "delete_local" }
+      if (e.ob == "unfollowed" and Mut("keep_unfollowed")) "none"
+      else if (ans == "absent" and delMode) { if (way == "upload") "delete_bucket" else "delete_local" }
       else "none"
     all {
       Busy, NoSkip, Ord == "gt",
@@ -311,6 +326,17 @@ module SyncLinkMerge {
   val NoDeleteOfALocalFile =
     way == "upload" implies acts.forall(a => a.op == "delete_bucket" implies not(ResolvesToFile(a.key)))
 
+  // Cases C and L: delete mode never removes an excluded link.
+  val NoDeleteOfAnExcludedLink = acts.forall(a =>
+    (a.op == "delete_local" and a.key._2 == 0) implies kind.get(a.key._1) != "excl")
+
+  // D2: an upload deletes no bucket key under a link it does not follow, whether or not the link's
+  // target holds the file.
+  val UploadDeletesNothingUnderAnUnfollowedLink =
+    way == "upload" implies acts.forall(a =>
+      (a.op == "delete_bucket" and a.key._2 > 0)
+        implies not(kind.get(a.key._1) == "excl" or (kind.get(a.key._1) == "link" and not(follow))))
+
   // Cases C, I and L: sync deletes nothing through a link. It reads and writes through a link only
   // with following on, and never through an excluded link.
   val NoActThroughALink = acts.forall(a =>
@@ -336,13 +362,19 @@ module SyncLinkMerge {
           implies acts.contains({ op: "write", key: k })),
       delMode implies Tops.forall(t => LocalKeys(t).forall(k =>
         not(bucket.contains(k)) implies acts.contains({ op: "delete_local", key: k }))),
+      // Case C: with following off, delete mode removes an unfollowed link the bucket
+      // lacks at its own name.
+      (delMode and not(follow)) implies Tops.forall(t =>
+        (kind.get(t).in(LinkKinds.exclude(Set("excl", "case"))) and not(bucket.contains((t, 0))))
+          implies acts.contains({ op: "delete_local", key: (t, 0) })),
     },
   }
 
-  // own_name: the walk failures the run records at a top-level name. A link that reaches nothing is
-  // no walk failure in a download's destination, and that includes a link that stat answers
-  // ENOTDIR.
-  val WalkFailures: Set[int] = Set()
+  // D7: with following on, delete mode never removes a link to a folder, or a loop, at its own
+  // name.
+  val NoDeleteOfAFollowedLinkAtItsName =
+    (way == "download" and follow) implies Tops.forall(t =>
+      kind.get(t).in(Set("link", "loop")) implies not(acts.contains({ op: "delete_local", key: (t, 0) })))
 
   // own_name: what a download with no-overwrite must keep at a key's own name. A file and a link to a
   // folder count as something there, and so does a loop, which reaches a folder. With following
@@ -352,17 +384,16 @@ module SyncLinkMerge {
       or (follow and kind.get(t).in(Set("link", "loop")))
       or (not(follow) and kind.get(t).in(Set("link", "loop").union(ReachesNothing)))
 
-  // own_name, cases G, J and K: a link at a key's own name counts the way links.md D1 and D7 say.
+  // own_name, cases G and K: a link at a key's own name counts the way links.md D1 and D7 say.
   //   - No-overwrite keeps whatever stands at the name, a loop included.
-  //   - With following on, a download replaces a link that reaches nothing, and that link is no
-  //     walk failure.
+  //   - With following on, a download replaces a link that reaches nothing.
   val NoOverwriteKeepsWhatStands =
     (way == "download" and mode == "no_overwrite") implies Tops.forall(t =>
       StandsAtName(t) implies not(acts.contains({ op: "write", key: (t, 0) })))
   val ReplacesWhatReachesNothing =
     (done and way == "download" and follow) implies Tops.forall(t =>
       (kind.get(t).in(ReachesNothing) and bucket.contains((t, 0)))
-        implies (acts.contains({ op: "write", key: (t, 0) }) and not(WalkFailures.contains(t))))
+        implies acts.contains({ op: "write", key: (t, 0) }))
   val OwnNameAsDesigned = and {
     NoOverwriteKeepsWhatStands,
     ReplacesWhatReachesNothing,

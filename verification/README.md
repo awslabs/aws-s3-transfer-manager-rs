@@ -15,8 +15,8 @@ symbolic links, so that sync never deletes, reads or writes through a link that 
 
 | Module | What it checks | `links.md` cases |
 | --- | --- | --- |
-| `SyncLinkDeletes.qnt` | A download with following on and delete mode on. The merge, the link scan and the delete batches run in every order the scheduler allows. No local delete removes a file that a link reaches. | D, E, F, M, N |
-| `SyncLinkMerge.qnt` | The merge in `Walk::next`, the holds on a link's name, and where each read, write and delete lands on disk. It covers both directions and both follow settings. | A, B, C, G, I, J, K, L |
+| `SyncLinkDeletes.qnt` | A download with following on and delete mode on. The merge, the link scan and the delete batches run in every order the scheduler allows. No local delete removes a file that a link reaches. | D, E, F, N |
+| `SyncLinkMerge.qnt` | The merge in `Walk::next`, the holds on a link's name, and where each read, write and delete lands on disk. It covers both directions and both follow settings. | A, B, C, G, I, K, part of L (the excluded link) |
 
 ## Running the checks
 
