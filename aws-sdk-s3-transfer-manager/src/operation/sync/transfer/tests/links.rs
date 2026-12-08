@@ -1379,6 +1379,43 @@ async fn a_link_in_a_directory_nobody_can_list_keeps_its_target() {
     );
 }
 
+// The merge pairs every key while the link scan still reads, and no delete waits. The scan then
+// gives up at `locked`, a directory it cannot open. The run must still record that it keeps every
+// local delete, though the scan's last work item ends the run.
+#[cfg(unix)]
+#[cfg_attr(miri, ignore)]
+#[tokio::test]
+async fn a_scan_that_ends_last_still_settles_before_the_run_ends() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path().canonicalize().expect("canonical root");
+    let locked = root.join("locked");
+    std::fs::create_dir(&locked).expect("locked");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o100)).expect("chmod");
+    if std::fs::read_dir(&locked).is_ok() {
+        // A user the mode does not bind, such as root, never meets the state under test.
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        return;
+    }
+    let (t, ctx, _rx) = downloading_into_walking(
+        &root,
+        a_bucket_to_download(&[], 1_600_000_000),
+        DeleteMode::On,
+        Walker::builder().follow_symlinks(true).build(),
+    );
+    let mut scan = drive_holding_the_scan(&t).await;
+    t.execute(&mut scan).await;
+    let ended_unsettled = !ctx.is_active() && !t.inner.state.lock().snapshot().past_link_bound;
+    drive(&t).await;
+    let past = t.inner.state.lock().snapshot().past_link_bound;
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    assert!(
+        !ended_unsettled && past,
+        "the run ended without recording that the scan gave up at a directory it cannot open"
+    );
+}
+
 // The link scan reads `z/link`, which points at `real`, and ends before the merge reaches `real/`.
 // The walk then holds `real`, so the merge never decides to delete `real/x.txt`.
 #[cfg(unix)]

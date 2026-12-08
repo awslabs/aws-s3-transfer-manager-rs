@@ -761,8 +761,11 @@ impl<S: KeyStream, D: KeyStream> State<S, D> {
         self.mark_plan_incomplete();
     }
 
+    // The link scan must be settled too. A work item can end the run without a settle, so a scan
+    // left in state means `poll_work` still has to settle it, or hand out the rest of it.
     pub(super) fn is_execution_complete(&self) -> bool {
         !self.work_outstanding()
+            && self.link_scan.is_none()
             && self.transfers.waiting.is_empty()
             && !self.transfers.is_holding()
             && self.deletes.waiting.is_empty()
