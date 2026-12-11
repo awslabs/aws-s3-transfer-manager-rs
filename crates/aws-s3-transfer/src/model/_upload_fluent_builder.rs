@@ -885,53 +885,17 @@ impl crate::operation::upload::builders::UploadFluentBuilder {
     pub fn get_checksum_strategy(&self) -> &::std::option::Option<crate::types::ChecksumStrategy> {
         self.inner.get_checksum_strategy()
     }
-    /// Appends the body to the end of the object instead of replacing it, or creates the object if it does not exist. Supported only for S3 Express One Zone directory buckets. The upload fails with `ErrorKind::InputInvalid` before any request when the bucket name does not end in `--x-s3`. S3 itself rejects a write offset on a general purpose bucket, but an S3-compatible server may ignore the header and replace the object instead of appending to it, so the transfer checks the bucket.
-    ///
-    /// The upload is sent as one PutObject with `x-amz-write-offset-bytes` and never as a multipart upload. It fails with `ErrorKind::InputInvalid` before any request when the body is larger than 5 GB, has no upper bound on its size, or is a [`PartStream`](crate::io::PartStream).
-    ///
-    /// When `write_offset_bytes`, `if_match` and the algorithm of `checksum_strategy` are all set, the PutObject is sent with them and no other request. When any is unset, the transfer sends a HeadObject first: each value that is set must match the object, and the unset ones are taken from it. A value that does not match fails the upload as a service error with code `PreconditionFailed` before PutObject is sent. A missing object has size 0 and no ETag, and is created by the append. Setting `write_offset_bytes` without `append(true)` fails with `ErrorKind::InputInvalid`. The checksum type of `checksum_strategy` has no effect in append mode.
-    ///
-    /// The checksum sent with an append covers only the data in this request, not the object, and it must use the object's checksum algorithm; S3 rejects the append otherwise. An expected value set on `checksum_strategy` is sent as the checksum of this request's data. S3 treats an append sent without a checksum as CRC64NVME, so a new object created with no checksum algorithm set uses CRC64NVME.
-    ///
-    /// Values taken from a HeadObject race with other writers to the same object: the append goes after whatever the HeadObject saw, and appends by others before it are not reported. To append at a known position, set all three.
-    ///
-    /// S3 validates the append and its error is returned unchanged as a service error, for example `InvalidWriteOffset` or `PreconditionFailed`. The transfer does not retry beyond the SDK's retries.
-    ///
-    /// The transfer does not order appends to the same object. Start an append only after the previous one has finished.
+    /// Appends the body to an S3 Express One Zone object, or creates the object if it does not exist. The body is sent as one PutObject, so a [`PartStream`](crate::io::PartStream) body, a body over 5 GB or without an upper size bound, or a bucket name not ending in `--x-s3` fails with `ErrorKind::InputInvalid`. Unset `write_offset_bytes`, `if_match` or checksum algorithm are read from HeadObject, and a set one that differs fails with code `PreconditionFailed`. The checksum covers only this request's data and must use the object's algorithm, CRC64NVME by default. Start an append only after the previous one to the object has finished.
     pub fn append(mut self, input: bool) -> Self {
         self.inner = self.inner.append(input);
         self
     }
-    /// Appends the body to the end of the object instead of replacing it, or creates the object if it does not exist. Supported only for S3 Express One Zone directory buckets. The upload fails with `ErrorKind::InputInvalid` before any request when the bucket name does not end in `--x-s3`. S3 itself rejects a write offset on a general purpose bucket, but an S3-compatible server may ignore the header and replace the object instead of appending to it, so the transfer checks the bucket.
-    ///
-    /// The upload is sent as one PutObject with `x-amz-write-offset-bytes` and never as a multipart upload. It fails with `ErrorKind::InputInvalid` before any request when the body is larger than 5 GB, has no upper bound on its size, or is a [`PartStream`](crate::io::PartStream).
-    ///
-    /// When `write_offset_bytes`, `if_match` and the algorithm of `checksum_strategy` are all set, the PutObject is sent with them and no other request. When any is unset, the transfer sends a HeadObject first: each value that is set must match the object, and the unset ones are taken from it. A value that does not match fails the upload as a service error with code `PreconditionFailed` before PutObject is sent. A missing object has size 0 and no ETag, and is created by the append. Setting `write_offset_bytes` without `append(true)` fails with `ErrorKind::InputInvalid`. The checksum type of `checksum_strategy` has no effect in append mode.
-    ///
-    /// The checksum sent with an append covers only the data in this request, not the object, and it must use the object's checksum algorithm; S3 rejects the append otherwise. An expected value set on `checksum_strategy` is sent as the checksum of this request's data. S3 treats an append sent without a checksum as CRC64NVME, so a new object created with no checksum algorithm set uses CRC64NVME.
-    ///
-    /// Values taken from a HeadObject race with other writers to the same object: the append goes after whatever the HeadObject saw, and appends by others before it are not reported. To append at a known position, set all three.
-    ///
-    /// S3 validates the append and its error is returned unchanged as a service error, for example `InvalidWriteOffset` or `PreconditionFailed`. The transfer does not retry beyond the SDK's retries.
-    ///
-    /// The transfer does not order appends to the same object. Start an append only after the previous one has finished.
+    /// Appends the body to an S3 Express One Zone object, or creates the object if it does not exist. The body is sent as one PutObject, so a [`PartStream`](crate::io::PartStream) body, a body over 5 GB or without an upper size bound, or a bucket name not ending in `--x-s3` fails with `ErrorKind::InputInvalid`. Unset `write_offset_bytes`, `if_match` or checksum algorithm are read from HeadObject, and a set one that differs fails with code `PreconditionFailed`. The checksum covers only this request's data and must use the object's algorithm, CRC64NVME by default. Start an append only after the previous one to the object has finished.
     pub fn set_append(mut self, input: ::std::option::Option<bool>) -> Self {
         self.inner = self.inner.set_append(input);
         self
     }
-    /// Appends the body to the end of the object instead of replacing it, or creates the object if it does not exist. Supported only for S3 Express One Zone directory buckets. The upload fails with `ErrorKind::InputInvalid` before any request when the bucket name does not end in `--x-s3`. S3 itself rejects a write offset on a general purpose bucket, but an S3-compatible server may ignore the header and replace the object instead of appending to it, so the transfer checks the bucket.
-    ///
-    /// The upload is sent as one PutObject with `x-amz-write-offset-bytes` and never as a multipart upload. It fails with `ErrorKind::InputInvalid` before any request when the body is larger than 5 GB, has no upper bound on its size, or is a [`PartStream`](crate::io::PartStream).
-    ///
-    /// When `write_offset_bytes`, `if_match` and the algorithm of `checksum_strategy` are all set, the PutObject is sent with them and no other request. When any is unset, the transfer sends a HeadObject first: each value that is set must match the object, and the unset ones are taken from it. A value that does not match fails the upload as a service error with code `PreconditionFailed` before PutObject is sent. A missing object has size 0 and no ETag, and is created by the append. Setting `write_offset_bytes` without `append(true)` fails with `ErrorKind::InputInvalid`. The checksum type of `checksum_strategy` has no effect in append mode.
-    ///
-    /// The checksum sent with an append covers only the data in this request, not the object, and it must use the object's checksum algorithm; S3 rejects the append otherwise. An expected value set on `checksum_strategy` is sent as the checksum of this request's data. S3 treats an append sent without a checksum as CRC64NVME, so a new object created with no checksum algorithm set uses CRC64NVME.
-    ///
-    /// Values taken from a HeadObject race with other writers to the same object: the append goes after whatever the HeadObject saw, and appends by others before it are not reported. To append at a known position, set all three.
-    ///
-    /// S3 validates the append and its error is returned unchanged as a service error, for example `InvalidWriteOffset` or `PreconditionFailed`. The transfer does not retry beyond the SDK's retries.
-    ///
-    /// The transfer does not order appends to the same object. Start an append only after the previous one has finished.
+    /// Appends the body to an S3 Express One Zone object, or creates the object if it does not exist. The body is sent as one PutObject, so a [`PartStream`](crate::io::PartStream) body, a body over 5 GB or without an upper size bound, or a bucket name not ending in `--x-s3` fails with `ErrorKind::InputInvalid`. Unset `write_offset_bytes`, `if_match` or checksum algorithm are read from HeadObject, and a set one that differs fails with code `PreconditionFailed`. The checksum covers only this request's data and must use the object's algorithm, CRC64NVME by default. Start an append only after the previous one to the object has finished.
     pub fn get_append(&self) -> &::std::option::Option<bool> {
         self.inner.get_append()
     }
