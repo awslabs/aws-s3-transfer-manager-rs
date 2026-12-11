@@ -172,7 +172,7 @@ pub struct UploadInput {
     /// The checksums the upload sends: algorithm, multipart checksum type and an optional expected value. Without one, the upload uses [`ChecksumStrategy::default`](crate::types::ChecksumStrategy::default) when the S3 client's request checksum calculation is `WhenSupported`.
     #[cfg(not(s3_tm_out_of_tree))]
     pub checksum_strategy: ::std::option::Option<crate::types::ChecksumStrategy>,
-    /// Appends the body to an S3 Express One Zone object, or creates the object if it does not exist. The body is sent as one PutObject, so a [`PartStream`](crate::io::PartStream) body, a body over 5 GB or without an upper size bound, or a bucket name not ending in `--x-s3` fails with `ErrorKind::InputInvalid`. Unset `write_offset_bytes`, `if_match` or checksum algorithm are read from HeadObject, and a set one that differs fails with code `PreconditionFailed`. The checksum covers only this request's data and must use the object's algorithm, CRC64NVME by default. Start an append only after the previous one to the object has finished.
+    /// Appends the body to an S3 Express One Zone object, or creates the object if it does not exist. The body is sent as one PutObject, so a [`PartStream`](crate::io::PartStream) body, a body without an upper size bound, or a bucket name not ending in `--x-s3` fails with `ErrorKind::InputInvalid`. Unset `write_offset_bytes`, `if_match` or checksum algorithm are read from HeadObject, and a set one that differs fails with code `PreconditionFailed`. The checksum covers only this request's data and must use the object's algorithm, CRC64NVME by default. Start an append only after the previous one to the object has finished.
     pub append: ::std::option::Option<bool>,
     /// How to handle a failed multipart upload.
     #[cfg(not(s3_tm_out_of_tree))]
@@ -494,7 +494,7 @@ impl crate::model::UploadInput {
     pub fn checksum_strategy(&self) -> ::std::option::Option<&crate::types::ChecksumStrategy> {
         self.checksum_strategy.as_ref()
     }
-    /// Appends the body to an S3 Express One Zone object, or creates the object if it does not exist. The body is sent as one PutObject, so a [`PartStream`](crate::io::PartStream) body, a body over 5 GB or without an upper size bound, or a bucket name not ending in `--x-s3` fails with `ErrorKind::InputInvalid`. Unset `write_offset_bytes`, `if_match` or checksum algorithm are read from HeadObject, and a set one that differs fails with code `PreconditionFailed`. The checksum covers only this request's data and must use the object's algorithm, CRC64NVME by default. Start an append only after the previous one to the object has finished.
+    /// Appends the body to an S3 Express One Zone object, or creates the object if it does not exist. The body is sent as one PutObject, so a [`PartStream`](crate::io::PartStream) body, a body without an upper size bound, or a bucket name not ending in `--x-s3` fails with `ErrorKind::InputInvalid`. Unset `write_offset_bytes`, `if_match` or checksum algorithm are read from HeadObject, and a set one that differs fails with code `PreconditionFailed`. The checksum covers only this request's data and must use the object's algorithm, CRC64NVME by default. Start an append only after the previous one to the object has finished.
     pub fn append(&self) -> ::std::option::Option<bool> {
         self.append
     }
@@ -1481,17 +1481,17 @@ impl UploadInputBuilder {
     pub fn get_checksum_strategy(&self) -> &::std::option::Option<crate::types::ChecksumStrategy> {
         &self.checksum_strategy
     }
-    /// Appends the body to an S3 Express One Zone object, or creates the object if it does not exist. The body is sent as one PutObject, so a [`PartStream`](crate::io::PartStream) body, a body over 5 GB or without an upper size bound, or a bucket name not ending in `--x-s3` fails with `ErrorKind::InputInvalid`. Unset `write_offset_bytes`, `if_match` or checksum algorithm are read from HeadObject, and a set one that differs fails with code `PreconditionFailed`. The checksum covers only this request's data and must use the object's algorithm, CRC64NVME by default. Start an append only after the previous one to the object has finished.
+    /// Appends the body to an S3 Express One Zone object, or creates the object if it does not exist. The body is sent as one PutObject, so a [`PartStream`](crate::io::PartStream) body, a body without an upper size bound, or a bucket name not ending in `--x-s3` fails with `ErrorKind::InputInvalid`. Unset `write_offset_bytes`, `if_match` or checksum algorithm are read from HeadObject, and a set one that differs fails with code `PreconditionFailed`. The checksum covers only this request's data and must use the object's algorithm, CRC64NVME by default. Start an append only after the previous one to the object has finished.
     pub fn append(mut self, input: bool) -> Self {
         self.append = ::std::option::Option::Some(input);
         self
     }
-    /// Appends the body to an S3 Express One Zone object, or creates the object if it does not exist. The body is sent as one PutObject, so a [`PartStream`](crate::io::PartStream) body, a body over 5 GB or without an upper size bound, or a bucket name not ending in `--x-s3` fails with `ErrorKind::InputInvalid`. Unset `write_offset_bytes`, `if_match` or checksum algorithm are read from HeadObject, and a set one that differs fails with code `PreconditionFailed`. The checksum covers only this request's data and must use the object's algorithm, CRC64NVME by default. Start an append only after the previous one to the object has finished.
+    /// Appends the body to an S3 Express One Zone object, or creates the object if it does not exist. The body is sent as one PutObject, so a [`PartStream`](crate::io::PartStream) body, a body without an upper size bound, or a bucket name not ending in `--x-s3` fails with `ErrorKind::InputInvalid`. Unset `write_offset_bytes`, `if_match` or checksum algorithm are read from HeadObject, and a set one that differs fails with code `PreconditionFailed`. The checksum covers only this request's data and must use the object's algorithm, CRC64NVME by default. Start an append only after the previous one to the object has finished.
     pub fn set_append(mut self, input: ::std::option::Option<bool>) -> Self {
         self.append = input;
         self
     }
-    /// Appends the body to an S3 Express One Zone object, or creates the object if it does not exist. The body is sent as one PutObject, so a [`PartStream`](crate::io::PartStream) body, a body over 5 GB or without an upper size bound, or a bucket name not ending in `--x-s3` fails with `ErrorKind::InputInvalid`. Unset `write_offset_bytes`, `if_match` or checksum algorithm are read from HeadObject, and a set one that differs fails with code `PreconditionFailed`. The checksum covers only this request's data and must use the object's algorithm, CRC64NVME by default. Start an append only after the previous one to the object has finished.
+    /// Appends the body to an S3 Express One Zone object, or creates the object if it does not exist. The body is sent as one PutObject, so a [`PartStream`](crate::io::PartStream) body, a body without an upper size bound, or a bucket name not ending in `--x-s3` fails with `ErrorKind::InputInvalid`. Unset `write_offset_bytes`, `if_match` or checksum algorithm are read from HeadObject, and a set one that differs fails with code `PreconditionFailed`. The checksum covers only this request's data and must use the object's algorithm, CRC64NVME by default. Start an append only after the previous one to the object has finished.
     pub fn get_append(&self) -> &::std::option::Option<bool> {
         &self.append
     }

@@ -392,15 +392,12 @@ pub(crate) fn validate_part_checksum_has_strategy(
     Ok(())
 }
 
-/// Largest body S3 accepts in one PutObject.
-const MAX_PUT_OBJECT_BYTES: u64 = 5 * 1024 * 1024 * 1024;
-
 /// An append upload the transfer cannot send as given.
 #[derive(Debug)]
 pub(crate) enum AppendViolation {
     /// `write_offset_bytes` is set without `append(true)`.
     OffsetWithoutAppend,
-    /// The body is a `PartStream`, has no upper bound, or is larger than one PutObject allows.
+    /// The body is a `PartStream` or has no upper bound.
     BodyNotSinglePut,
     /// The bucket is not an S3 Express One Zone directory bucket.
     NotDirectoryBucket,
@@ -415,7 +412,7 @@ impl fmt::Display for AppendViolation {
             Self::BodyNotSinglePut => write!(
                 formatter,
                 "an append upload is sent as one PutObject, so its body must have a known upper \
-                 bound of at most 5 GB and must not be a PartStream"
+                 bound and must not be a PartStream"
             ),
             Self::NotDirectoryBucket => write!(
                 formatter,
@@ -449,11 +446,7 @@ pub(crate) fn validate_append(
     if bucket_type != BucketType::Express {
         return Err(AppendViolation::NotDirectoryBucket);
     }
-    if mpu_only
-        || size_hint
-            .upper()
-            .is_none_or(|upper| upper > MAX_PUT_OBJECT_BYTES)
-    {
+    if mpu_only || size_hint.upper().is_none() {
         return Err(AppendViolation::BodyNotSinglePut);
     }
     Ok(upload_input.write_offset_bytes.is_none()
@@ -1139,18 +1132,14 @@ mod tests {
         ));
     }
 
-    /// An append is one PutObject: a body of up to `MAX_PUT_OBJECT_BYTES` is accepted; a larger
-    /// body, a body with no upper bound, or a `PartStream` is rejected before any request.
+    /// An append is one PutObject: a body with a known upper bound is accepted; a body with no
+    /// upper bound or a `PartStream` is rejected before any request.
     #[test]
     fn append_body_must_fit_one_put_object() {
         let input = append_input(Some(true), ALL_SET);
         let check =
             |size_hint, mpu_only| validate_append(&input, size_hint, mpu_only, BucketType::Express);
-        assert!(check(SizeHint::exact(MAX_PUT_OBJECT_BYTES), false).is_ok());
-        assert!(matches!(
-            check(SizeHint::exact(MAX_PUT_OBJECT_BYTES + 1), false),
-            Err(AppendViolation::BodyNotSinglePut)
-        ));
+        assert!(check(SizeHint::exact(5), false).is_ok());
         assert!(matches!(
             check(SizeHint::default(), false),
             Err(AppendViolation::BodyNotSinglePut)

@@ -373,8 +373,8 @@ class MemberPolicy(private val source: Model, private val sourceSymbols: RustSym
 
 private const val APPEND_DOCS =
     "Appends the body to an S3 Express One Zone object, or creates the object if it does not exist. " +
-        "The body is sent as one PutObject, so a [`PartStream`](crate::io::PartStream) body, a body over 5 GB " +
-        "or without an upper size bound, or a bucket name not ending in `--x-s3` fails with " +
+        "The body is sent as one PutObject, so a [`PartStream`](crate::io::PartStream) body, a body " +
+        "without an upper size bound, or a bucket name not ending in `--x-s3` fails with " +
         "`ErrorKind::InputInvalid`. Unset `write_offset_bytes`, `if_match` or checksum algorithm are read from " +
         "HeadObject, and a set one that differs fails with code `PreconditionFailed`. The checksum covers only " +
         "this request's data and must use the object's algorithm, CRC64NVME by default. Start an append only " +
