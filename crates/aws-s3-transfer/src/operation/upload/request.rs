@@ -8,7 +8,8 @@ use crate::model::{ChecksumAlgorithm, ChecksumType};
 use aws_sdk_s3::operation::{
     complete_multipart_upload::builders::CompleteMultipartUploadFluentBuilder,
     create_multipart_upload::builders::CreateMultipartUploadFluentBuilder,
-    put_object::builders::PutObjectFluentBuilder, upload_part::builders::UploadPartFluentBuilder,
+    head_object::builders::HeadObjectFluentBuilder, put_object::builders::PutObjectFluentBuilder,
+    upload_part::builders::UploadPartFluentBuilder,
 };
 
 /// Assemble ordinary modeled fields and the upload checksum policy.
@@ -40,6 +41,51 @@ pub(crate) fn copy_fields_to_put_object_request(
     }
 
     put_object_builder
+}
+
+/// The object an append upload writes to, as its PutObject addresses it.
+#[derive(Debug, Clone)]
+pub(crate) struct AppendTarget {
+    /// The object's size: where the append is written.
+    pub(crate) write_offset_bytes: i64,
+    /// The object's ETag, sent as `If-Match`. Unset for an object the append creates.
+    pub(crate) e_tag: Option<String>,
+    /// The object's checksum algorithm, which the append's checksum must use.
+    pub(crate) checksum_algorithm: ChecksumAlgorithm,
+}
+
+/// Copy the fields of `UploadInput` that address the object to `HeadObjectFluentBuilder`, for
+/// reading the target of an append upload.
+pub(crate) fn copy_fields_to_head_object_request(
+    upload_input: &UploadInput,
+    head_object_builder: HeadObjectFluentBuilder,
+) -> HeadObjectFluentBuilder {
+    head_object_builder
+        .set_bucket(upload_input.bucket().map(str::to_owned))
+        .set_key(upload_input.key().map(str::to_owned))
+        .set_expected_bucket_owner(upload_input.expected_bucket_owner().map(str::to_owned))
+        .set_request_payer(
+            upload_input
+                .request_payer()
+                .map(crate::sdk_v1::request_payer_to_sdk),
+        )
+        .set_sse_customer_algorithm(upload_input.sse_customer_algorithm().map(str::to_owned))
+        .set_sse_customer_key(upload_input.sse_customer_key().map(str::to_owned))
+        .set_sse_customer_key_md5(upload_input.sse_customer_key_md5().map(str::to_owned))
+        .checksum_mode(aws_sdk_s3::types::ChecksumMode::Enabled)
+}
+
+/// Sets the write offset, `If-Match` and checksum algorithm of `target` on `put_object_builder`.
+pub(crate) fn apply_append_target(
+    put_object_builder: PutObjectFluentBuilder,
+    target: &AppendTarget,
+) -> PutObjectFluentBuilder {
+    put_object_builder
+        .write_offset_bytes(target.write_offset_bytes)
+        .set_if_match(target.e_tag.clone())
+        .checksum_algorithm(crate::sdk_v1::checksum_algorithm_to_sdk(
+            &target.checksum_algorithm,
+        ))
 }
 
 // Copy fields from `UploadInput` to `CreateMultipartUploadFluentBuilder`

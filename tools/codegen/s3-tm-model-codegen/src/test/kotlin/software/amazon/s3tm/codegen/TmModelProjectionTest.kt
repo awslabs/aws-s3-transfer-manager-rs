@@ -194,10 +194,13 @@ class TmModelProjectionTest {
         val upload = projection.model.expectShape(TmModelProjection.id("PutObjectRequest"), StructureShape::class.java)
         assertTrue(upload.getMember("AdditionalUpload").isPresent)
         assertTrue(upload.getMember("Body").isPresent)
-        for (name in listOf("ChecksumAlgorithm", "ChecksumSHA256", "WriteOffsetBytes")) {
+        for (name in listOf("ChecksumAlgorithm", "ChecksumSHA256")) {
             assertFalse(upload.getMember(name).isPresent)
             assertTrue(projection.excludedMembers.containsKey(upload.id.withMember(name)))
         }
+        // Append uploads set the write offset.
+        assertTrue(upload.getMember("WriteOffsetBytes").isPresent)
+        assertFalse(projection.excludedMembers.containsKey(upload.id.withMember("WriteOffsetBytes")))
     }
 
     @Test

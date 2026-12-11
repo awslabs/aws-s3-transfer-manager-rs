@@ -95,7 +95,8 @@ impl Upload {
         mut input: crate::operation::upload::UploadInput,
         parent_id: Option<u64>,
     ) -> Result<UploadHandle, error::Error> {
-        if input.checksum_strategy.is_none() {
+        // An append uses the object's checksum algorithm, so it gets no default strategy.
+        if input.checksum_strategy.is_none() && input.append != Some(true) {
             // User didn't explicitly set checksum strategy.
             // If SDK is configured to send checksums: use default checksum strategy.
             // Else: continue with no checksums

@@ -50,8 +50,7 @@ object UploadRequestPolicy {
     val rules = mapOf(
         "PutObject" to Rules(emptySet(),
             controlled(setOf("Body", "ContentLength"), "Transfer stream and request-specific length.") +
-                checksum(checksumValues + "ChecksumAlgorithm") +
-                mapOf("WriteOffsetBytes" to Route.Omit("Append uploads are not supported."))),
+                checksum(checksumValues + "ChecksumAlgorithm")),
         "CreateMultipartUpload" to Rules(context + customerEncryption + objectSetup,
             checksum(setOf("ChecksumAlgorithm", "ChecksumType"))),
         "UploadPart" to Rules(context + customerEncryption,
@@ -74,7 +73,6 @@ object UploadRequestPolicy {
         member.memberName in checksums -> "Checksum selection and values are controlled by TM ChecksumStrategy."
         member.memberName.startsWith("Checksum") ->
             error("${member.id}: new checksum member requires an upload exposure policy")
-        member.memberName == "WriteOffsetBytes" -> "Append uploads are not supported by TM."
         else -> null
     }
 

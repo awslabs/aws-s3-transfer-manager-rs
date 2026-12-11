@@ -226,6 +226,7 @@ pub(crate) fn copy_upload_input_fields_to_put_object(
         .set_grant_read_acp(input.grant_read_acp.to_owned())
         .set_grant_write_acp(input.grant_write_acp.to_owned())
         .set_key(input.key.to_owned())
+        .set_write_offset_bytes(input.write_offset_bytes.to_owned())
         .set_metadata(input.metadata.as_ref().map(|value| {
             value
                 .iter()

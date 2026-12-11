@@ -41,6 +41,8 @@ pub(crate) enum UploadExecutionState {
     MultipartCompletionPending,
     /// CompleteMultipartUpload is in flight.
     CompleteMultipartUploadInFlight,
+    /// HeadObject is in flight to read an append upload's write position.
+    HeadObjectInFlight,
     /// PutObject is in flight.
     PutObjectInFlight,
     /// An abort was requested; waiting for the requests that decide its outcome.
@@ -57,6 +59,7 @@ impl UploadExecutionState {
             Self::Transferring => "transferring",
             Self::MultipartCompletionPending => "multipart_completion_pending",
             Self::CompleteMultipartUploadInFlight => "complete_multipart_upload_in_flight",
+            Self::HeadObjectInFlight => "head_object_in_flight",
             Self::PutObjectInFlight => "put_object_in_flight",
             Self::Aborting => "aborting",
             Self::Done => "done",
@@ -177,6 +180,8 @@ pub(crate) enum UploadRequestKind {
     UploadPart,
     /// Multipart upload completion.
     CompleteMultipartUpload,
+    /// Read of an append upload's write position.
+    HeadObject,
 }
 
 impl UploadRequestKind {
@@ -186,6 +191,7 @@ impl UploadRequestKind {
             Self::CreateMultipartUpload => "create_multipart_upload",
             Self::UploadPart => "upload_part",
             Self::CompleteMultipartUpload => "complete_multipart_upload",
+            Self::HeadObject => "head_object",
         }
     }
 }
@@ -376,6 +382,8 @@ pub(crate) struct UploadRequestMetrics {
     pub(crate) upload_part: RequestMetrics,
     /// Aggregate for CompleteMultipartUpload requests.
     pub(crate) complete_multipart_upload: RequestMetrics,
+    /// Aggregate for HeadObject requests of an append upload.
+    pub(crate) head_object: RequestMetrics,
 }
 
 impl UploadRequestMetrics {
@@ -385,6 +393,7 @@ impl UploadRequestMetrics {
             UploadRequestKind::CreateMultipartUpload => &mut self.create_multipart_upload,
             UploadRequestKind::UploadPart => &mut self.upload_part,
             UploadRequestKind::CompleteMultipartUpload => &mut self.complete_multipart_upload,
+            UploadRequestKind::HeadObject => &mut self.head_object,
         };
         *target += metrics;
     }
@@ -1170,6 +1179,11 @@ fn emit_terminal_details(transfer_id: TransferId, summary: &UploadTransferSummar
         transfer_id,
         UploadRequestKind::CompleteMultipartUpload,
         summary.requests.complete_multipart_upload,
+    );
+    emit_request_detail(
+        transfer_id,
+        UploadRequestKind::HeadObject,
+        summary.requests.head_object,
     );
     emit_pending_details(transfer_id, &summary.pending);
 
