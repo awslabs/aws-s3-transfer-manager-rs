@@ -143,6 +143,10 @@ class MemberPolicy(private val source: Model, private val sourceSymbols: RustSym
             runtime("checksum_strategy", checksum, Construction.OPTIONAL, "The checksums the upload sends: algorithm, multipart checksum type and an optional expected value. "
                 + "Without one, the upload uses [`ChecksumStrategy::default`](crate::types::ChecksumStrategy::default) "
                 + "when the S3 client's request checksum calculation is `WhenSupported`."),
+            modeled(put.getMember("BucketKeyEnabled").orElseThrow(), "append").copy(
+                sourceMember = null,
+                documentation = APPEND_DOCS,
+            ),
             runtime("failed_multipart_upload_policy", failedUpload, Construction.OPTIONAL, "How to handle a failed multipart upload."),
             // S3 documents ContentLength as a hint; a transfer holds the body to it exactly.
             modeled(put.getMember("ContentLength").orElseThrow(), "content_length").copy(
@@ -366,3 +370,12 @@ class MemberPolicy(private val source: Model, private val sourceSymbols: RustSym
         }
     }
 }
+
+private const val APPEND_DOCS =
+    "Appends the body to an S3 Express One Zone object, or creates the object if it does not exist. " +
+        "The body is sent as one PutObject, so a [`PartStream`](crate::io::PartStream) body, a body " +
+        "without an upper size bound, or a bucket name not ending in `--x-s3` fails with " +
+        "`ErrorKind::InputInvalid`. Unset `write_offset_bytes`, `if_match` or checksum algorithm are read from " +
+        "HeadObject, and a set one that differs fails with code `PreconditionFailed`. The checksum covers only " +
+        "this request's data and must use the object's algorithm, CRC64NVME by default. Start an append only " +
+        "after the previous one to the object has finished."

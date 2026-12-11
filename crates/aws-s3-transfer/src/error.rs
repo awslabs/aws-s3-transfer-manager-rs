@@ -830,6 +830,24 @@ pub(crate) fn invalid_service_response_ids(
     }
 }
 
+/// [`invalid_service_response_ids`] with code `PreconditionFailed`, for a condition the
+/// request set that the response shows does not hold.
+pub(crate) fn precondition_failed_ids(
+    operation: &'static str,
+    request_id: Option<&str>,
+    message: impl Into<String>,
+) -> Error {
+    let mut error = invalid_service_response_ids(operation, request_id, None, message);
+    if let Some(service) = error
+        .extra
+        .as_mut()
+        .and_then(|extra| extra.service.as_mut())
+    {
+        service.code = Some("PreconditionFailed".to_owned());
+    }
+    error
+}
+
 macro_rules! sdk_operation_error {
     ($err:ty, $op:literal) => {
         impl SdkOperationError for $err {

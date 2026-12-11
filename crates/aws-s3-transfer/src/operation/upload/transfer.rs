@@ -45,8 +45,9 @@ use tracing::Instrument;
 use crate::error::{Error, ErrorKind};
 use crate::io::part_reader::{Builder as PartReaderBuilder, PartReadStart};
 use crate::io::{InputStream, PartData, SizeHint};
+use crate::model::ChecksumAlgorithm;
 use crate::operation::upload::context::{
-    apply_content_length, validate_composite_expected_value_for_multipart,
+    apply_content_length, validate_append, validate_composite_expected_value_for_multipart,
     validate_content_md5_for_multipart, validate_distinct_part_numbers,
     validate_part_checksum_has_strategy, validate_part_number, validate_size_hint,
     AbortMpuProgress, MultipartCompletion, PartPlan, PartReadWake, PartTransferState,
@@ -60,12 +61,15 @@ use crate::operation::upload::observability::{
 };
 use crate::operation::upload::part_body;
 use crate::operation::upload::request::{
-    copy_fields_to_mpu_request, copy_fields_to_upload_part_request,
+    apply_append_target, copy_fields_to_head_object_request, copy_fields_to_mpu_request,
+    copy_fields_to_upload_part_request, AppendTarget,
 };
 use crate::operation::upload::{UploadInput, UploadOutput, UploadOutputBuilder};
 use crate::telemetry::TARGET_TRANSFER_UPLOAD;
 use crate::transfer::{IoRequest, PendingCause, PollWork, Transfer, TransferContext, WorkOutcome};
-use crate::types::{AbortOutcome, AbortedUpload, BucketType, FailedMultipartUploadPolicy};
+use crate::types::{
+    AbortOutcome, AbortedUpload, BucketType, ChecksumStrategy, FailedMultipartUploadPolicy,
+};
 
 /// Upload-specific work data.
 ///
@@ -76,8 +80,17 @@ pub(crate) enum UploadWork {
     CreateMPU(InFlight),
     UploadPart(UploadPartWork, InFlight),
     CompleteMPU(Box<CompleteMpuWork>, InFlight),
-    PutObject { stream: InputStream, live: InFlight },
-    AbortMPU { upload_id: String, live: InFlight },
+    /// `target` is set for an append upload whose target HeadObject returned.
+    PutObject {
+        stream: InputStream,
+        target: Option<AppendTarget>,
+        live: InFlight,
+    },
+    AbortMPU {
+        upload_id: String,
+        live: InFlight,
+    },
+    HeadObject(InFlight),
 }
 
 impl UploadWork {
@@ -89,6 +102,7 @@ impl UploadWork {
             Self::CompleteMPU(..) => "complete_multipart_upload",
             Self::PutObject { .. } => "put_object",
             Self::AbortMPU { .. } => "abort_multipart_upload",
+            Self::HeadObject(_) => "head_object",
         }
     }
 }
@@ -191,6 +205,9 @@ struct UploadTransferInner {
     observability: UploadObservability,
     /// The original request (body taken for processing)
     request: Arc<UploadInput>,
+    /// Append only: whether HeadObject is sent before PutObject to read the target values the
+    /// request left unset. Always false when the upload is not an append.
+    head_object_first: bool,
     /// Type of S3 bucket targeted by this operation.
     // TODO(vnext): unify bucket representation (name + kind) across operations.
     #[allow(dead_code)]
@@ -208,6 +225,14 @@ struct UploadTransferInner {
     abort_parts_token: CancellationToken,
     /// Work items emitted and not yet dropped (see `InFlight`).
     in_flight: AtomicUsize,
+}
+
+impl UploadTransferInner {
+    /// Whether the upload is an append: one PutObject with `x-amz-write-offset-bytes`, never a
+    /// multipart upload.
+    fn is_append(&self) -> bool {
+        self.request.append() == Some(true)
+    }
 }
 
 /// What S3 reported for an upload.
@@ -245,11 +270,16 @@ impl UploadTransfer {
         // and at completion hold the body to exactly that many bytes.
         let size_hint = apply_content_length(size_hint, request.content_length())
             .map_err(crate::error::invalid_input)?;
-        if uses_multipart(
-            size_hint,
-            stream.is_mpu_only(),
-            ctx.handle.mpu_threshold_bytes(),
-        ) {
+        let head_object_first =
+            validate_append(&request, size_hint, stream.is_mpu_only(), bucket_type)
+                .map_err(crate::error::invalid_input)?;
+        if request.append() != Some(true)
+            && uses_multipart(
+                size_hint,
+                stream.is_mpu_only(),
+                ctx.handle.mpu_threshold_bytes(),
+            )
+        {
             validate_content_md5_for_multipart(&request).map_err(crate::error::invalid_input)?;
             validate_composite_expected_value_for_multipart(&request)
                 .map_err(crate::error::invalid_input)?;
@@ -280,6 +310,7 @@ impl UploadTransfer {
             }),
             observability,
             request: Arc::new(request),
+            head_object_first,
             bucket_type,
             result: Mutex::new(None),
             abort_requested: AtomicBool::new(false),
@@ -300,6 +331,26 @@ impl UploadTransfer {
         self.inner
             .observability
             .observe_event(self.inner.ctx.id, event, snapshot);
+    }
+
+    /// Moves `state` to `PutObjectInFlight` and returns the PutObject work for `stream`, with
+    /// the append `target` HeadObject returned, if any.
+    fn schedule_put_object(
+        &self,
+        state: &mut UploadState,
+        stream: InputStream,
+        target: Option<AppendTarget>,
+    ) -> PollWork {
+        *state = UploadState::PutObjectInFlight;
+        self.inner.observability.select_mode(UploadMode::PutObject);
+        self.observe_event(UploadEvent::PutObjectScheduled, state);
+        PollWork::ready(IoRequest {
+            data: Some(Box::new(UploadWork::PutObject {
+                stream,
+                target,
+                live: InFlight::new(&self.inner),
+            })),
+        })
     }
 
     /// Emits the upload terminal summary before notifying the owning handle.
@@ -535,6 +586,11 @@ impl UploadTransfer {
             UploadState::PutObjectInFlight => {
                 Some(aborting(None, false, false, AbortMpuProgress::NotNeeded))
             }
+            // HeadObject creates nothing on S3. Its request is interrupted like
+            // PutObject, and the body is dropped.
+            UploadState::HeadObjectInFlight { .. } | UploadState::AppendTargetResolved { .. } => {
+                Some(aborting(None, false, false, AbortMpuProgress::NotNeeded))
+            }
             UploadState::Aborting { .. } | UploadState::Done => None,
         };
         // Dropped once `state` is unlocked.
@@ -605,11 +661,24 @@ impl UploadTransfer {
                         return PollWork::Pending;
                     }
 
-                    let use_mpu = uses_multipart(
-                        *size_hint,
-                        stream.as_ref().is_some_and(|stream| stream.is_mpu_only()),
-                        self.inner.ctx.handle.mpu_threshold_bytes(),
-                    );
+                    // An append upload that left part of its target unset reads it
+                    // from HeadObject first.
+                    if self.inner.head_object_first {
+                        let stream = stream.take().expect("stream already taken");
+                        *state = UploadState::HeadObjectInFlight { stream };
+                        return PollWork::ready(IoRequest {
+                            data: Some(Box::new(UploadWork::HeadObject(InFlight::new(
+                                &self.inner,
+                            )))),
+                        });
+                    }
+
+                    let use_mpu = !self.inner.is_append()
+                        && uses_multipart(
+                            *size_hint,
+                            stream.as_ref().is_some_and(|stream| stream.is_mpu_only()),
+                            self.inner.ctx.handle.mpu_threshold_bytes(),
+                        );
                     return if use_mpu {
                         *init_in_flight = true;
                         self.inner.observability.select_mode(UploadMode::Multipart);
@@ -625,16 +694,16 @@ impl UploadTransfer {
                         })
                     } else {
                         let stream = stream.take().expect("stream already taken");
-                        *state = UploadState::PutObjectInFlight;
-                        self.inner.observability.select_mode(UploadMode::PutObject);
-                        self.observe_event(UploadEvent::PutObjectScheduled, &state);
-                        PollWork::ready(IoRequest {
-                            data: Some(Box::new(UploadWork::PutObject {
-                                stream,
-                                live: InFlight::new(&self.inner),
-                            })),
-                        })
+                        self.schedule_put_object(&mut state, stream, None)
                     };
+                }
+                UploadState::AppendTargetResolved { .. } => {
+                    let UploadState::AppendTargetResolved { stream, target } =
+                        std::mem::replace(&mut *state, UploadState::Done)
+                    else {
+                        unreachable!("state changed under lock");
+                    };
+                    return self.schedule_put_object(&mut state, stream, Some(target));
                 }
                 UploadState::Transferring { parts, .. } => {
                     if let Some(work) = parts.schedule_part() {
@@ -716,6 +785,12 @@ impl UploadTransfer {
                     self.inner
                         .ctx
                         .set_pending(PendingCause::in_flight_work("put_object"));
+                    return PollWork::Pending;
+                }
+                UploadState::HeadObjectInFlight { .. } => {
+                    self.inner
+                        .ctx
+                        .set_pending(PendingCause::in_flight_work("head_object"));
                     return PollWork::Pending;
                 }
                 UploadState::Aborting {
@@ -803,7 +878,11 @@ impl UploadTransfer {
             UploadWork::CompleteMPU(completion, _live) => {
                 self.execute_complete_mpu(*completion).await
             }
-            UploadWork::PutObject { stream, live } => {
+            UploadWork::PutObject {
+                stream,
+                target,
+                live,
+            } => {
                 // Same race as UploadPart: an abort drops PutObject wherever
                 // it is (body upload, retry backoff or response wait) and the
                 // upload ends as `Cancelled`. The object may still have been
@@ -812,7 +891,7 @@ impl UploadTransfer {
                 let outcome = tokio::select! {
                     biased;
                     _ = token.cancelled() => WorkOutcome::Cancelled,
-                    outcome = self.execute_put_object(stream) => outcome,
+                    outcome = self.execute_put_object(stream, target) => outcome,
                 };
                 drop(live);
                 outcome
@@ -821,6 +900,17 @@ impl UploadTransfer {
                 upload_id,
                 live: _live,
             } => self.execute_abort_mpu(upload_id).await,
+            UploadWork::HeadObject(live) => {
+                // Interrupted by an abort like PutObject.
+                let token = self.inner.abort_parts_token.clone();
+                let outcome = tokio::select! {
+                    biased;
+                    _ = token.cancelled() => WorkOutcome::Cancelled,
+                    outcome = self.execute_head_object() => outcome,
+                };
+                drop(live);
+                outcome
+            }
         }
     }
 
@@ -1420,7 +1510,13 @@ impl UploadTransfer {
         }
     }
 
-    async fn execute_put_object(&self, stream: InputStream) -> WorkOutcome {
+    /// Sends PutObject with `stream`. `target` is the append target HeadObject returned, applied
+    /// over the request's fields.
+    async fn execute_put_object(
+        &self,
+        stream: InputStream,
+        target: Option<AppendTarget>,
+    ) -> WorkOutcome {
         use crate::operation::upload::request::copy_fields_to_put_object_request;
 
         {
@@ -1479,7 +1575,7 @@ impl UploadTransfer {
             let body = sdk_body
                 .try_clone()
                 .expect("PutObject SdkBody must be retryable");
-            let put_req = copy_fields_to_put_object_request(
+            let mut put_req = copy_fields_to_put_object_request(
                 &self.inner.request,
                 self.inner
                     .ctx
@@ -1487,6 +1583,9 @@ impl UploadTransfer {
                     .put_object()
                     .body(ByteStream::new(body)),
             );
+            if let Some(target) = &target {
+                put_req = apply_append_target(put_req, target);
+            }
             async move {
                 put_req
                     .customize()
@@ -1560,6 +1659,64 @@ impl UploadTransfer {
         self.report_terminal(snapshot);
         self.signal_terminal_when_drained();
 
+        WorkOutcome::Success { data: None }
+    }
+
+    /// Sends HeadObject to read an append upload's target and moves the state to
+    /// `AppendTargetResolved`, so the next poll sends PutObject.
+    /// A missing object is created at offset 0 with no `If-Match`.
+    async fn execute_head_object(&self) -> WorkOutcome {
+        let request = &self.inner.request;
+        let mut req_metrics = self
+            .inner
+            .observability
+            .start_request(&self.inner.ctx, UploadRequestKind::HeadObject);
+        let result = crate::retry::retry(
+            req_metrics.metrics_mut(),
+            crate::retry::classify_discovery_retry,
+            |_hedge| {
+                let req = copy_fields_to_head_object_request(
+                    request,
+                    self.inner.ctx.s3_client().head_object(),
+                )
+                .customize()
+                .config_override(self.inner.ctx.bucket_partition_override(request.bucket()));
+                async move {
+                    req.send().await.map_err(|e| {
+                        crate::retry::GuardError::Inner(crate::error::head_object_error(e))
+                    })
+                }
+            },
+        )
+        .instrument(tracing::trace_span!(
+            target: crate::telemetry::TARGET_TRANSFER_UPLOAD,
+            "head-object",
+            tid = %self.inner.ctx.id
+        ))
+        .await;
+        let _ = req_metrics.finish();
+
+        let target = match append_target_from_head(request, result) {
+            Ok(target) => target,
+            Err(error) => {
+                let state = self.inner.state.lock().expect("lock poisoned");
+                return self.fail(state, error, FailedRequest::Other);
+            }
+        };
+
+        let mut state = self.inner.state.lock().expect("lock poisoned");
+        match std::mem::replace(&mut *state, UploadState::Done) {
+            UploadState::HeadObjectInFlight { stream } => {
+                *state = UploadState::AppendTargetResolved { stream, target };
+            }
+            // The upload was aborted or ended while HeadObject was on the wire.
+            other => {
+                *state = other;
+                return WorkOutcome::Cancelled;
+            }
+        }
+        drop(state);
+        self.inner.ctx.try_wake();
         WorkOutcome::Success { data: None }
     }
 
@@ -1878,11 +2035,111 @@ fn snapshot_state(state: &UploadState) -> UploadStateSnapshot {
         UploadState::PutObjectInFlight => {
             UploadStateSnapshot::inactive(UploadExecutionState::PutObjectInFlight)
         }
+        UploadState::HeadObjectInFlight { .. } | UploadState::AppendTargetResolved { .. } => {
+            UploadStateSnapshot::inactive(UploadExecutionState::HeadObjectInFlight)
+        }
         UploadState::Aborting { .. } => {
             UploadStateSnapshot::inactive(UploadExecutionState::Aborting)
         }
         UploadState::Done => UploadStateSnapshot::inactive(UploadExecutionState::Done),
     }
+}
+
+/// Returns the target of an append upload from the request and HeadObject's `result`.
+///
+/// A missing object (`NotFound`) has size 0 and no ETag, and the append creates it. Each of
+/// `write_offset_bytes`, `if_match` and the checksum algorithm that the request set must match
+/// the object, and the unset ones are taken from it. A new object takes the request's algorithm,
+/// or CRC64NVME. A mismatch fails as a service error with code `PreconditionFailed`, before
+/// PutObject is sent.
+fn append_target_from_head(
+    request: &UploadInput,
+    result: Result<aws_sdk_s3::operation::head_object::HeadObjectOutput, Error>,
+) -> Result<AppendTarget, Error> {
+    let head = match result {
+        Ok(head) => Some(head),
+        Err(error) if error.code() == Some("NotFound") => None,
+        Err(error) => return Err(error),
+    };
+    let request_id = head
+        .as_ref()
+        .and_then(aws_types::request_id::RequestId::request_id);
+    let mismatch = |field: &str, set: String, found: String| {
+        Err(crate::error::precondition_failed_ids(
+            "HeadObject",
+            request_id,
+            format!("append {field} {set} does not match the object's {found}"),
+        ))
+    };
+
+    let size = match &head {
+        Some(head) => head.content_length().ok_or_else(|| {
+            crate::error::invalid_service_response(
+                "HeadObject",
+                head,
+                "HeadObject response has no Content-Length",
+            )
+        })?,
+        None => 0,
+    };
+    if let Some(offset) = request.write_offset_bytes() {
+        if offset != size {
+            return mismatch(
+                "write_offset_bytes",
+                offset.to_string(),
+                format!("size {size}"),
+            );
+        }
+    }
+
+    let e_tag = head.as_ref().and_then(|head| head.e_tag());
+    if let Some(if_match) = request.if_match() {
+        if e_tag != Some(if_match) {
+            return mismatch("if_match", if_match.to_owned(), format!("ETag {e_tag:?}"));
+        }
+    }
+
+    let requested = request
+        .checksum_strategy()
+        .map(|strategy| strategy.algorithm());
+    let checksum_algorithm = match &head {
+        // A new object takes the algorithm the request set.
+        None => requested
+            .cloned()
+            .unwrap_or_else(|| ChecksumStrategy::default().algorithm().clone()),
+        Some(head) => {
+            // The algorithm of the checksum S3 stored, or CRC64NVME when it reports none.
+            let object = if head.checksum_crc32().is_some() {
+                ChecksumAlgorithm::Crc32
+            } else if head.checksum_crc32_c().is_some() {
+                ChecksumAlgorithm::Crc32C
+            } else if head.checksum_crc64_nvme().is_some() {
+                ChecksumAlgorithm::Crc64Nvme
+            } else if head.checksum_sha1().is_some() {
+                ChecksumAlgorithm::Sha1
+            } else if head.checksum_sha256().is_some() {
+                ChecksumAlgorithm::Sha256
+            } else {
+                ChecksumStrategy::default().algorithm().clone()
+            };
+            if let Some(requested) = requested {
+                if *requested != object {
+                    return mismatch(
+                        "checksum algorithm",
+                        requested.as_str().to_owned(),
+                        format!("algorithm {}", object.as_str()),
+                    );
+                }
+            }
+            object
+        }
+    };
+
+    Ok(AppendTarget {
+        write_offset_bytes: size,
+        e_tag: e_tag.map(str::to_owned),
+        checksum_algorithm,
+    })
 }
 
 /// Moves a fully drained multipart transfer into its completion phase.
@@ -4002,6 +4259,7 @@ mod tests {
         let UploadWork::PutObject {
             stream,
             live: _live,
+            ..
         } = work.take_data::<UploadWork>()
         else {
             panic!("expected PutObject");
@@ -4013,7 +4271,7 @@ mod tests {
         // Called past the token race in `execute`, as work that starts before `on_terminal`
         // cancels the token is.
         assert!(matches!(
-            transfer.execute_put_object(stream).await,
+            transfer.execute_put_object(stream, None).await,
             WorkOutcome::Cancelled
         ));
         assert_eq!(put_object.num_calls(), 0);
@@ -4128,5 +4386,301 @@ mod tests {
         let upper = u64::from(u32::MAX) * MAX_PARTS + 1;
         let size_hint = SizeHint::default().with_upper(Some(upper));
         assert_eq!(multipart_part_size(8 * 1024 * 1024, size_hint), None);
+    }
+
+    use aws_sdk_s3::operation::head_object::HeadObjectOutput;
+    use aws_sdk_s3::operation::put_object::PutObjectOutput;
+
+    /// A directory bucket name: append is accepted only for directory buckets.
+    const APPEND_BUCKET: &str = "logs--use1-az4--x-s3";
+
+    /// An append of `world` to `APPEND_BUCKET` with no target set.
+    fn append_request() -> crate::operation::upload::UploadInputBuilder {
+        UploadInput::builder()
+            .bucket(APPEND_BUCKET)
+            .key("app.log")
+            .append(true)
+            .body(InputStream::from(b"world".to_vec()))
+    }
+
+    /// HeadObject's answer for a `size`-byte object with ETag `e_tag` and a CRC32C checksum.
+    fn head_object_output(size: i64, e_tag: &str) -> HeadObjectOutput {
+        HeadObjectOutput::builder()
+            .content_length(size)
+            .e_tag(e_tag)
+            .checksum_crc32_c("AAAAAA==")
+            .build()
+    }
+
+    fn target_from(
+        request: crate::operation::upload::UploadInputBuilder,
+        head: Result<HeadObjectOutput, Error>,
+    ) -> Result<AppendTarget, Error> {
+        append_target_from_head(&request.build().expect("valid upload input"), head)
+    }
+
+    fn assert_precondition_failed(result: Result<AppendTarget, Error>) {
+        let error = result.expect_err("the request does not match the object");
+        assert_eq!(error.kind(), &crate::error::ErrorKind::ServiceError);
+        assert_eq!(error.code(), Some("PreconditionFailed"));
+    }
+
+    /// With no target set, the offset, `If-Match` and algorithm all come from HeadObject: the
+    /// object's size, its ETag and the algorithm of its stored checksum.
+    #[test]
+    fn append_target_takes_unset_values_from_the_object() {
+        let target = target_from(append_request(), Ok(head_object_output(5, "\"e1\"")))
+            .expect("target resolves");
+        assert_eq!(target.write_offset_bytes, 5);
+        assert_eq!(target.e_tag.as_deref(), Some("\"e1\""));
+        assert_eq!(target.checksum_algorithm, ChecksumAlgorithm::Crc32C);
+    }
+
+    /// A value the request set that matches the object is kept, and the rest are filled in.
+    #[test]
+    fn append_target_keeps_set_values_that_match_the_object() {
+        let request = append_request().write_offset_bytes(5).checksum_strategy(
+            crate::types::ChecksumStrategy::full_object(crate::types::checksum::Crc32C),
+        );
+        let target =
+            target_from(request, Ok(head_object_output(5, "\"e1\""))).expect("target resolves");
+        assert_eq!(target.write_offset_bytes, 5);
+        assert_eq!(target.e_tag.as_deref(), Some("\"e1\""));
+        assert_eq!(target.checksum_algorithm, ChecksumAlgorithm::Crc32C);
+    }
+
+    /// Each set value that differs from the object fails the append as `PreconditionFailed`, the
+    /// code S3 uses for a stale `If-Match`, before PutObject is sent.
+    #[test]
+    fn append_target_rejects_each_set_value_that_differs_from_the_object() {
+        let object = || Ok(head_object_output(5, "\"e1\""));
+        assert_precondition_failed(target_from(
+            append_request().write_offset_bytes(4),
+            object(),
+        ));
+        assert_precondition_failed(target_from(append_request().if_match("\"e0\""), object()));
+        assert_precondition_failed(target_from(
+            append_request().checksum_strategy(crate::types::ChecksumStrategy::full_object(
+                crate::types::checksum::Crc32,
+            )),
+            object(),
+        ));
+    }
+
+    /// A missing object is created by the append: offset 0, no `If-Match`, and the request's
+    /// algorithm, or the transfer manager's default algorithm when the request sets none.
+    #[test]
+    fn append_target_for_a_missing_object_creates_it() {
+        let missing = || Err(Error::test_service_error("NotFound"));
+        let target = target_from(append_request(), missing()).expect("target resolves");
+        assert_eq!(target.write_offset_bytes, 0);
+        assert_eq!(target.e_tag, None);
+        assert_eq!(
+            &target.checksum_algorithm,
+            crate::types::ChecksumStrategy::default().algorithm()
+        );
+
+        let request = append_request().checksum_strategy(
+            crate::types::ChecksumStrategy::full_object(crate::types::checksum::Crc32C),
+        );
+        let target = target_from(request, missing()).expect("target resolves");
+        assert_eq!(target.checksum_algorithm, ChecksumAlgorithm::Crc32C);
+    }
+
+    /// A request that expects an existing object, by a non-zero offset or an `If-Match`, fails
+    /// when the object is missing instead of creating it.
+    #[test]
+    fn append_target_for_a_missing_object_rejects_an_offset_or_etag() {
+        let missing = || Err(Error::test_service_error("NotFound"));
+        assert_precondition_failed(target_from(
+            append_request().write_offset_bytes(5),
+            missing(),
+        ));
+        assert_precondition_failed(target_from(append_request().if_match("\"e1\""), missing()));
+    }
+
+    /// A HeadObject response without `Content-Length` gives no offset to append at, so it fails
+    /// instead of appending at offset 0 over an existing object.
+    #[test]
+    fn append_target_rejects_a_head_object_without_content_length() {
+        let head = HeadObjectOutput::builder().e_tag("\"e1\"").build();
+        let error = target_from(append_request(), Ok(head)).expect_err("no size to append at");
+        assert_eq!(error.kind(), &crate::error::ErrorKind::ServiceError);
+        assert_eq!(error.code(), None);
+    }
+
+    /// A HeadObject failure other than a missing object is returned unchanged.
+    #[test]
+    fn append_target_returns_other_head_object_errors_unchanged() {
+        let error = target_from(
+            append_request(),
+            Err(Error::test_service_error("AccessDenied")),
+        )
+        .expect_err("HeadObject failed");
+        assert_eq!(error.code(), Some("AccessDenied"));
+    }
+
+    fn create_append_transfer(s3_client: aws_sdk_s3::Client, input: UploadInput) -> UploadTransfer {
+        let handle = crate::client::Handle::test_handle_tokio(
+            crate::Config::builder()
+                .sdk_client(s3_client)
+                .build()
+                .expect("valid config"),
+        );
+        let mut input = input;
+        let stream = input.take_body();
+        let (ctx, _completion_rx) = TransferContext::new(handle);
+        UploadTransfer::try_new(ctx, BucketType::Express, input, stream).expect("valid append")
+    }
+
+    fn head_object_ok(size: i64, e_tag: &'static str) -> aws_smithy_mocks::Rule {
+        mock!(aws_sdk_s3::Client::head_object).then_output(move || head_object_output(size, e_tag))
+    }
+
+    /// A PutObject rule that matches only an append at `offset` with `If-Match: e_tag` and a
+    /// CRC32C checksum, so a request with any other target is not answered.
+    fn append_put_object(offset: i64, e_tag: &'static str) -> aws_smithy_mocks::Rule {
+        mock!(aws_sdk_s3::Client::put_object)
+            .match_requests(move |req| {
+                req.write_offset_bytes() == Some(offset)
+                    && req.if_match() == Some(e_tag)
+                    && req.checksum_algorithm()
+                        == Some(&aws_sdk_s3::types::ChecksumAlgorithm::Crc32C)
+            })
+            .then_output(|| PutObjectOutput::builder().e_tag("\"e2\"").size(10).build())
+    }
+
+    /// An append that sets its whole target is one PutObject with the request's offset,
+    /// `If-Match` and algorithm. No HeadObject is sent.
+    #[cfg_attr(miri, ignore)]
+    #[tokio::test]
+    async fn append_with_full_target_sends_only_put_object() {
+        let head_object = head_object_ok(5, "\"e1\"");
+        let put_object = append_put_object(5, "\"e1\"");
+        let transfer = create_append_transfer(
+            mock_client!(
+                aws_sdk_s3,
+                RuleMode::MatchAny,
+                &[head_object.clone(), put_object.clone()]
+            ),
+            append_request()
+                .write_offset_bytes(5)
+                .if_match("\"e1\"")
+                .checksum_strategy(crate::types::ChecksumStrategy::full_object(
+                    crate::types::checksum::Crc32C,
+                ))
+                .build()
+                .expect("valid upload input"),
+        );
+
+        let mut work = assert_ready(transfer.poll_work());
+        assert!(matches!(
+            work.data_mut::<UploadWork>(),
+            UploadWork::PutObject { target: None, .. }
+        ));
+        assert!(matches!(
+            transfer.execute(&mut work).await,
+            WorkOutcome::Success { .. }
+        ));
+        assert_eq!(put_object.num_calls(), 1);
+        assert_eq!(head_object.num_calls(), 0);
+    }
+
+    /// An append that leaves its target unset sends HeadObject as its own work item, then
+    /// PutObject with the object's size, ETag and algorithm.
+    #[cfg_attr(miri, ignore)]
+    #[tokio::test]
+    async fn append_without_target_sends_head_object_then_put_object() {
+        let head_object = head_object_ok(5, "\"e1\"");
+        let put_object = append_put_object(5, "\"e1\"");
+        let transfer = create_append_transfer(
+            mock_client!(
+                aws_sdk_s3,
+                RuleMode::MatchAny,
+                &[head_object.clone(), put_object.clone()]
+            ),
+            append_request().build().expect("valid upload input"),
+        );
+
+        let mut head = assert_ready(transfer.poll_work());
+        assert!(matches!(
+            head.data_mut::<UploadWork>(),
+            UploadWork::HeadObject(_)
+        ));
+        assert!(matches!(
+            transfer.execute(&mut head).await,
+            WorkOutcome::Success { .. }
+        ));
+        assert_eq!(put_object.num_calls(), 0, "PutObject waits for HeadObject");
+
+        let mut put = assert_ready(transfer.poll_work());
+        assert!(matches!(
+            put.data_mut::<UploadWork>(),
+            UploadWork::PutObject {
+                target: Some(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            transfer.execute(&mut put).await,
+            WorkOutcome::Success { .. }
+        ));
+        assert_eq!(head_object.num_calls(), 1);
+        assert_eq!(put_object.num_calls(), 1);
+    }
+
+    /// An append whose set offset differs from the object's size fails after HeadObject, and
+    /// PutObject is never sent.
+    #[cfg_attr(miri, ignore)]
+    #[tokio::test]
+    async fn append_target_mismatch_sends_no_put_object() {
+        let head_object = head_object_ok(5, "\"e1\"");
+        let put_object = append_put_object(4, "\"e1\"");
+        let transfer = create_append_transfer(
+            mock_client!(
+                aws_sdk_s3,
+                RuleMode::MatchAny,
+                &[head_object.clone(), put_object.clone()]
+            ),
+            append_request()
+                .write_offset_bytes(4)
+                .build()
+                .expect("valid upload input"),
+        );
+
+        let mut head = assert_ready(transfer.poll_work());
+        assert!(matches!(
+            transfer.execute(&mut head).await,
+            WorkOutcome::Failed { .. }
+        ));
+        assert_eq!(head_object.num_calls(), 1);
+        assert_eq!(put_object.num_calls(), 0);
+    }
+
+    /// An abort while HeadObject is in flight ends the append without sending PutObject: nothing
+    /// was created on S3, so there is nothing to clean up.
+    #[cfg_attr(miri, ignore)]
+    #[tokio::test]
+    async fn append_aborted_during_head_object_sends_no_put_object() {
+        let head_object = head_object_ok(5, "\"e1\"");
+        let put_object = append_put_object(5, "\"e1\"");
+        let transfer = create_append_transfer(
+            mock_client!(
+                aws_sdk_s3,
+                RuleMode::MatchAny,
+                &[head_object.clone(), put_object.clone()]
+            ),
+            append_request().build().expect("valid upload input"),
+        );
+
+        let mut head = assert_ready(transfer.poll_work());
+        transfer.ctx().set_cancelled();
+        Transfer::on_terminal(&transfer);
+        assert!(matches!(
+            transfer.execute(&mut head).await,
+            WorkOutcome::Cancelled
+        ));
+        assert_done(transfer.poll_work());
+        assert_eq!(put_object.num_calls(), 0);
     }
 }

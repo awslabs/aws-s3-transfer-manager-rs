@@ -209,6 +209,7 @@ impl<S: StorageBackend + 'static> Inner<S> {
             content.extend_from_slice(&chunk);
         }
         let content = content.freeze();
+        let size = offset + content.len() as u64;
         let mut checks = crate::types::ObjectIntegrityChecks::from(&client_checksums);
         checks.update(&content);
         if let Err(algorithm) = checks.finalize().validate(&client_checksums) {
@@ -259,7 +260,15 @@ impl<S: StorageBackend + 'static> Inner<S> {
             checksum_crc64nvme: stored.object_integrity.crc64nvme,
             ..Default::default()
         };
-        Ok(S3Response::new(output))
+        let mut response = S3Response::new(output);
+        // S3 reports the object's size after the append; the s3s output has no field for it.
+        response.headers.insert(
+            "x-amz-object-size",
+            size.to_string()
+                .parse()
+                .expect("a decimal size is a valid header value"),
+        );
+        Ok(response)
     }
 
     /// Apply the fault drawn for a GET request to its response. Effects are
