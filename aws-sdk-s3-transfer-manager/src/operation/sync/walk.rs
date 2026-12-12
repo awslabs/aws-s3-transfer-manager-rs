@@ -21,13 +21,14 @@ use std::sync::Arc;
 
 use crate::io::key::filter::KeyFilter;
 use crate::io::key::stream::{
-    key_under_root, local_predicate, s3_predicate, AliasedName, Entry, KeyStream, KeysLost,
-    Obstruction, StreamError,
+    key_under_root, local_predicate, s3_predicate, Entry, KeyStream, KeysLost, Obstruction,
+    StreamError,
 };
 use crate::io::walk::{
-    FollowedLink, FsEntry, FsWalk, FsWalkContext, FsWalker, S3Walk, S3WalkContext, S3Walker,
-    SortOrder, WalkErrorKind,
+    FsEntry, FsWalk, FsWalkContext, FsWalker, S3Walk, S3WalkContext, S3Walker, SortOrder,
+    WalkErrorKind,
 };
+use crate::operation::sync::input::DeleteMode;
 
 // What one side holds at the key the merge has reached.
 #[derive(Debug, Clone)]
@@ -424,11 +425,6 @@ fn at_or_under(key: &str, name: &str) -> bool {
     key.starts_with(name) && (key.len() == name.len() || key.as_bytes()[name.len()] == b'/')
 }
 
-// Followed destination links keep at most this many names held at once. Past the bound, the source
-// holds back every later delete. The value matches how many transfers may wait before the merge
-// pauses, so the held names cost about what that queue does.
-const ALIASED_NAMES_HELD: usize = 1024;
-
 // Two key-ordered streams merged into one pairing per key.
 // `Progress` tells callers whether the merge can infer absence from key position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -490,11 +486,6 @@ impl<S: KeyStream, D: KeyStream> Walk<S, D> {
                 return Some(Err(err));
             }
             let failure = self.dst.fill().await;
-            // A followed destination link makes two keys name one file. The source holds back the
-            // deletes under every name the link aliases, including when the read also failed.
-            for name in self.dst.stream.take_aliased_names() {
-                self.hold_aliased(name);
-            }
             if let Some(err) = failure {
                 if err.keys_lost() != KeysLost::Nothing {
                     self.incomplete = true;
@@ -595,37 +586,6 @@ impl<S: KeyStream, D: KeyStream> Walk<S, D> {
         }
     }
 
-    // Hold back the deletes under a name a followed destination link aliases.
-    //
-    // The merge may already have reached the name, and a delete under it may have gone out before
-    // the walk found the link. The merge then marks the plan incomplete. Past the bound on held
-    // names, the source holds back every later delete.
-    fn hold_aliased(&mut self, name: AliasedName) {
-        // No name sorts at or before the empty key, so nothing reads as reached before a pairing.
-        let paired = std::cmp::max(self.src.taken.as_str(), self.dst.taken.as_str());
-        let (stretch, reached) = match name {
-            // The merge reaches a file when it pairs that key or a later one.
-            AliasedName::File(name) => {
-                let reached = name.as_str() <= paired;
-                (Stretch { under: Some(name) }, reached)
-            }
-            // The merge reaches a directory when it enters the subtree or passes it.
-            AliasedName::Directory(name) => {
-                let stretch = Stretch { under: Some(name) };
-                let reached = stretch.covers(paired) || stretch.passed_by(paired);
-                (stretch, reached)
-            }
-        };
-        if reached {
-            self.incomplete = true;
-        }
-        if self.src.gap.under.len() < ALIASED_NAMES_HELD {
-            self.src.gap.add(stretch);
-        } else {
-            self.src.gap.add(Stretch { under: None });
-        }
-    }
-
     fn take_source_only(&mut self) -> Pairing<S::Source, D::Source> {
         let entry = self.take_source();
         let destination = self.dst.missing(&entry.key);
@@ -665,6 +625,7 @@ impl<S: KeyStream, D: KeyStream> Walk<S, D> {
 pub(crate) struct WalkerBuilder {
     filter: Option<Arc<KeyFilter>>,
     follow_symlinks: bool,
+    delete_mode: DeleteMode,
 }
 
 impl WalkerBuilder {
@@ -683,6 +644,14 @@ impl WalkerBuilder {
         self
     }
 
+    // Whether the run deletes destination keys. `uploading` and `downloading` refuse delete mode
+    // together with symlink following.
+    #[must_use]
+    pub(crate) fn delete_mode(mut self, delete_mode: DeleteMode) -> Self {
+        self.delete_mode = delete_mode;
+        self
+    }
+
     #[must_use]
     pub(crate) fn build(self) -> Walker {
         Walker {
@@ -690,6 +659,7 @@ impl WalkerBuilder {
                 .filter
                 .unwrap_or_else(|| Arc::new(KeyFilter::new(Vec::new()))),
             follow_symlinks: self.follow_symlinks,
+            delete_mode: self.delete_mode,
         }
     }
 }
@@ -699,11 +669,24 @@ impl WalkerBuilder {
 pub(crate) struct Walker {
     filter: Arc<KeyFilter>,
     follow_symlinks: bool,
+    delete_mode: DeleteMode,
 }
 
 impl Walker {
     pub(crate) fn builder() -> WalkerBuilder {
         WalkerBuilder::default()
+    }
+
+    // With following on, two keys can name one local file, and a delete under one key removes the
+    // file the other key names. Sync does not support that pair. With following off, a link is a
+    // file of its own, and deleting it never reaches its target.
+    fn check_supported(&self) -> Result<(), crate::error::Error> {
+        if self.follow_symlinks && self.delete_mode == DeleteMode::On {
+            return Err(crate::error::invalid_input(
+                "delete mode is not supported when symbolic links are followed",
+            ));
+        }
+        Ok(())
     }
 
     // Build both streams against the two roots and start the merge for an upload.
@@ -716,6 +699,7 @@ impl Walker {
         &self,
         ctx: LocalAndBucket,
     ) -> Result<Walk<FsWalk, S3Walk>, crate::error::Error> {
+        self.check_supported()?;
         let root = ctx.local_root.clone();
         let local = self.local_walk(ctx.local_root);
         let remote = self.remote_walk(ctx.client, ctx.bucket, ctx.prefix)?;
@@ -732,6 +716,7 @@ impl Walker {
         &self,
         ctx: LocalAndBucket,
     ) -> Result<Walk<S3Walk, LocalDestination>, crate::error::Error> {
+        self.check_supported()?;
         let root = ctx.local_root.clone();
         let remote = self.remote_walk(ctx.client, ctx.bucket, ctx.prefix)?;
         let local = LocalDestination::new(self.local_walk(ctx.local_root), &root);
@@ -884,14 +869,6 @@ fn cost_of(err: &StreamError, root: Option<&Path>) -> Cost {
 pub(crate) struct LocalDestination {
     walk: FsWalk,
     absent: bool,
-    // The walk's paths sit under this root, as the caller spelled it.
-    root: PathBuf,
-    // A link's target takes its key under this root, with every link on the root resolved.
-    // `record_aliases` resolves the root when the walk first follows a link, so a tree without links
-    // never pays for it.
-    canonical_root: Option<PathBuf>,
-    // The names followed links aliased wait here until the merge takes them.
-    aliased: Vec<AliasedName>,
 }
 
 impl LocalDestination {
@@ -902,82 +879,8 @@ impl LocalDestination {
         Self {
             walk,
             absent: matches!(root.try_exists(), Ok(false)),
-            root: root.to_path_buf(),
-            canonical_root: None,
-            aliased: Vec::new(),
         }
     }
-
-    fn record_aliases(&mut self) {
-        let links = self.walk.followed_links();
-        if links.is_empty() {
-            return;
-        }
-        if self.canonical_root.is_none() {
-            self.canonical_root = std::fs::canonicalize(&self.root).ok();
-        }
-        // A target and a later link on a chain have resolved paths, so they take their keys under
-        // the resolved root.
-        let resolved = |path: &Path| {
-            self.canonical_root
-                .as_deref()
-                .and_then(|root| key_under_root(root, path))
-        };
-        let target = |link: &Path| std::fs::canonicalize(link).ok().and_then(|t| resolved(&t));
-        for link in links {
-            match link {
-                // Every key through the link names a file of the target. Deleting such a key removes
-                // that file, so the merge holds the link's own name.
-                FollowedLink::Directory(path) => {
-                    let own = key_under_root(&self.root, path);
-                    self.aliased.extend(own.map(AliasedName::Directory));
-                    self.aliased
-                        .extend(target(path).map(AliasedName::Directory));
-                }
-                // Removing a file link unlinks the link and leaves its target, so the link's own name
-                // stays deletable. Removing a later link on the chain leaves this one dangling.
-                FollowedLink::File(path) => {
-                    let chain = later_links(path)
-                        .into_iter()
-                        .filter_map(|hop| resolved(&hop));
-                    self.aliased.extend(chain.map(AliasedName::File));
-                    self.aliased.extend(target(path).map(AliasedName::File));
-                }
-            }
-        }
-    }
-}
-
-// Return the links a chain passes through after its first. Each path joins a resolved parent
-// directory and the link's own name, because resolving the whole path would name the file at the
-// end of the chain.
-//
-// The walk resolved this chain already, and one path passes through at most 40 links on Linux and
-// 32 on macOS. The bound stops a chain that became a loop since.
-fn later_links(link: &Path) -> Vec<PathBuf> {
-    const MOST_LINKS: usize = 40;
-    let mut later = Vec::new();
-    let mut at = link.to_path_buf();
-    while later.len() < MOST_LINKS {
-        let Ok(target) = std::fs::read_link(&at) else {
-            break;
-        };
-        let next = at.parent().unwrap_or(Path::new("")).join(target);
-        let (Some(dir), Some(name)) = (next.parent(), next.file_name()) else {
-            break;
-        };
-        let is_link = std::fs::symlink_metadata(dir.join(name))
-            .is_ok_and(|meta| meta.file_type().is_symlink());
-        if !is_link {
-            break;
-        }
-        let Ok(dir) = std::fs::canonicalize(dir) else {
-            break;
-        };
-        at = dir.join(name);
-        later.push(at.clone());
-    }
-    later
 }
 
 impl KeyStream for LocalDestination {
@@ -989,9 +892,6 @@ impl KeyStream for LocalDestination {
 
     async fn next_entry(&mut self) -> Option<Result<Entry<FsEntry>, StreamError>> {
         let next = self.walk.next_entry().await;
-        // Record the links on every outcome, because a call that returns a failure can also follow a
-        // link.
-        self.record_aliases();
         match next {
             Some(Err(StreamError::Walk(err)))
                 if self.absent
@@ -1002,10 +902,6 @@ impl KeyStream for LocalDestination {
             }
             other => other,
         }
-    }
-
-    fn take_aliased_names(&mut self) -> Vec<AliasedName> {
-        std::mem::take(&mut self.aliased)
     }
 }
 
@@ -2552,120 +2448,6 @@ mod tests {
         );
     }
 
-    // The merge holds a bounded number of names for followed links, and past the bound it holds
-    // every later delete. A name the merge has passed stops counting toward the bound.
-    #[cfg(unix)]
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn the_names_followed_links_hold_stay_bounded() {
-        use std::os::unix::fs::symlink;
-
-        // The root contains more links than the bound allows names for. Each link holds its own
-        // name and a target the merge reaches only after `0.txt`.
-        fn forward(root: &Path) {
-            for n in 0..=ALIASED_NAMES_HELD / 2 {
-                let target = root.join(format!("z/t{n:04}"));
-                std::fs::create_dir_all(&target).expect("a target");
-                symlink(&target, root.join(format!("a{n:04}"))).expect("a link");
-            }
-        }
-        // The same number of links sit one per directory. The merge passes each link's names before
-        // the walk reads the next directory.
-        fn passed(root: &Path) {
-            for n in 0..=ALIASED_NAMES_HELD / 2 {
-                let dir = root.join(format!("d{n:04}"));
-                std::fs::create_dir_all(dir.join("real")).expect("a target");
-                std::fs::write(dir.join("real/x.txt"), b"x").expect("a file");
-                symlink("real", dir.join("link")).expect("a link");
-            }
-        }
-
-        type Case = (&'static str, fn(&Path), At);
-        let cases: [Case; 2] = [
-            ("forward links", forward, At::UnknownRange),
-            ("passed links", passed, At::Gone),
-        ];
-        for (name, build, expected) in cases {
-            let dir = tempfile::tempdir().expect("a temp dir");
-            let root = dir.path().to_path_buf();
-            build(&root);
-            std::fs::write(root.join("0.txt"), b"stale").expect("a stale file");
-            std::fs::write(root.join("zz.txt"), b"stale").expect("a stale file");
-
-            let walker = Walker::builder().follow_symlinks(true).build();
-            let local = LocalDestination::new(walker.local_walk(root.clone()), &root);
-            let mut walk = Walk::new(Scripted::of(&[]), local).with_roots(None, Some(root));
-            let mut most = 0;
-            let mut stale = Vec::new();
-            while let Some(next) = walk.next().await {
-                most = most.max(walk.src.gap.under.len());
-                let pairing = next.expect("the walk does not fail");
-                if pairing.key().ends_with(".txt") && !pairing.key().contains('/') {
-                    stale.push((pairing.key().to_string(), at(pairing.source())));
-                }
-            }
-            assert!(
-                most <= ALIASED_NAMES_HELD,
-                "{name}: {most} names held at once"
-            );
-            assert_eq!(
-                stale,
-                [
-                    ("0.txt".to_string(), expected),
-                    ("zz.txt".to_string(), expected)
-                ],
-                "{name}"
-            );
-        }
-    }
-
-    // A link the walk finds only after the merge reached its target leaves the plan incomplete,
-    // because a delete under the target may already have gone out. A key the target's name only
-    // extends, such as `link.txt` beside `link`, does not reach the target.
-    #[cfg(unix)]
-    #[cfg_attr(miri, ignore)]
-    #[tokio::test]
-    async fn a_link_found_after_the_merge_reached_its_target_leaves_the_plan_incomplete() {
-        use std::os::unix::fs::symlink;
-
-        fn late(root: &Path) {
-            std::fs::create_dir_all(root.join("real")).expect("a target");
-            std::fs::write(root.join("real/x.txt"), b"x").expect("a file");
-            std::fs::create_dir(root.join("z")).expect("a directory");
-            symlink("../real", root.join("z/link")).expect("a link");
-        }
-        fn beside(root: &Path) {
-            std::fs::create_dir_all(root.join("link")).expect("a target");
-            std::fs::write(root.join("link/x.txt"), b"x").expect("a file");
-            std::fs::write(root.join("link.txt"), b"x").expect("a file");
-            std::fs::create_dir(root.join("link.v2")).expect("a directory");
-            symlink("../link", root.join("link.v2/alias")).expect("a link");
-        }
-
-        type Case = (&'static str, fn(&Path), &'static [&'static str], bool);
-        let cases: [Case; 2] = [
-            ("z/link -> ../real", late, &["z/link/x.txt"], false),
-            (
-                "link.v2/alias -> ../link beside link.txt",
-                beside,
-                &["link.txt", "link.v2/alias/x.txt", "link/x.txt"],
-                true,
-            ),
-        ];
-        for (name, build, source, complete) in cases {
-            let dir = tempfile::tempdir().expect("a temp dir");
-            let root = dir.path().to_path_buf();
-            build(&root);
-            let walker = Walker::builder().follow_symlinks(true).build();
-            let local = LocalDestination::new(walker.local_walk(root.clone()), &root);
-            let mut walk = Walk::new(Scripted::of(source), local).with_roots(None, Some(root));
-            while let Some(next) = walk.next().await {
-                next.expect("the walk does not fail");
-            }
-            assert_eq!(walk.is_plan_complete(), complete, "{name}");
-        }
-    }
-
     // A destination that exists and is not a directory is still fatal: nothing can be written
     // into it, so carrying on would plan transfers that cannot land.
     #[tokio::test]
@@ -2907,6 +2689,44 @@ mod tests {
                     .build()
             )
             .is_ok());
+    }
+
+    // Delete mode with symlink following is refused for uploads and downloads. The other three
+    // pairings of the two settings build.
+    #[tokio::test]
+    async fn delete_mode_is_refused_when_symlinks_are_followed() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let ctx = || {
+            LocalAndBucket::builder()
+                .local_root(dir.path())
+                .client(a_client())
+                .bucket("amzn-s3-demo-bucket")
+                .build()
+        };
+        for (follow, delete_mode) in [
+            (true, DeleteMode::On),
+            (true, DeleteMode::Off),
+            (false, DeleteMode::On),
+            (false, DeleteMode::Off),
+        ] {
+            let walker = || {
+                Walker::builder()
+                    .follow_symlinks(follow)
+                    .delete_mode(delete_mode)
+                    .build()
+            };
+            let refused = follow && delete_mode == DeleteMode::On;
+            assert_eq!(
+                walker().uploading(ctx()).is_err(),
+                refused,
+                "an upload with follow {follow} and {delete_mode:?}"
+            );
+            assert_eq!(
+                walker().downloading(ctx()).is_err(),
+                refused,
+                "a download with follow {follow} and {delete_mode:?}"
+            );
+        }
     }
 
     #[tokio::test]
