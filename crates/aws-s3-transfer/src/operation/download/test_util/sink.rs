@@ -545,6 +545,61 @@ mod tests {
         crate::runtime::test_util::shutdown(&handle).await;
     }
 
+    /// A path download whose destination finalize fails reports `IOError`,
+    /// removes its temporary file, and leaves an existing destination as it
+    /// was. This is the path a close error from `FileSink::finalize` takes.
+    ///
+    /// A real close error is not exercised: it needs a filesystem that reports
+    /// write failures at close (NFS, SMB or FUSE), and CI provides no such
+    /// fixture. The scripted finalize failure reaches the same error path.
+    #[cfg_attr(miri, ignore)]
+    #[tokio::test]
+    async fn path_download_finalize_failure_removes_temp_and_keeps_destination() {
+        const MIB: usize = 1024 * 1024;
+        let object = object_bytes(5 * MIB + 1024);
+        let script = Arc::new(WriteScript::default())
+            .on(Match::Finalize, Action::Fail(io::ErrorKind::StorageFull));
+        let config = crate::Config::builder()
+            .sdk_client(object_client(Arc::clone(&object)))
+            .part_size(crate::config::PartSize::Target(ByteSize::new(
+                5 * MIB as u64,
+            )))
+            .build()
+            .expect("valid config");
+        let handle = managed_test_handle(config, 128);
+        let input = DownloadInput::builder()
+            .bucket("bucket")
+            .key("key")
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("object");
+        std::fs::write(&dest, b"previous contents").unwrap();
+
+        let error = Download::orchestrate_to_path(
+            Arc::clone(&handle),
+            input,
+            dest.clone(),
+            None,
+            &ScriptedSinkFactory(Arc::clone(&script)),
+        )
+        .await
+        .unwrap()
+        .join()
+        .await
+        .expect_err("a failed finalize must fail the download");
+
+        assert_eq!(error.kind(), &crate::error::ErrorKind::IOError);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"previous contents");
+        let remaining: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(remaining, ["object"], "the temporary file was removed");
+
+        crate::runtime::test_util::shutdown(&handle).await;
+    }
+
     /// Markers and operations are logged in the order they happen, and a
     /// delayed write still lands.
     #[test]
