@@ -371,8 +371,10 @@ impl Drop for DownloadHandle {
 /// temporary file is deleted.
 ///
 /// Success means the operating system accepted every byte and, for a managed
-/// path, completed the rename. The transfer manager does not call `sync_data`,
-/// `sync_all`, or synchronize the parent directory, so success is not a
+/// path, completed the rename. On Linux and Android, an error the filesystem
+/// reports when a managed path's file is closed, as NFS, SMB and FUSE do for
+/// writes they could not complete, fails the download. A successful download
+/// does not sync the file or its parent directory, so success is not a
 /// persistence guarantee across a system crash or power loss.
 #[derive(Debug)]
 pub struct ManagedDownloadHandle {

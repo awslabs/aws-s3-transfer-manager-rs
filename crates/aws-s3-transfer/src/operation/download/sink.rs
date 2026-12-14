@@ -132,25 +132,34 @@ impl SinkWrite for FileSink {
 /// write-back error while `file` stays open for the writes that share it.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn close_duplicate(file: &std::fs::File) -> std::io::Result<()> {
-    resolve_close(nix::unistd::close(file.try_clone()?), file)
+    resolve_close(file.try_clone().map(nix::unistd::close), file)
 }
 
-/// Turns the result of closing a duplicate of `file` into the download's
-/// result.
+/// Turns the result of duplicating `file` and closing the duplicate into the
+/// download's result.
 ///
-/// `EINTR` means a signal interrupted the flush, so whether the data was
-/// written is unknown. Linux has already released the duplicate's descriptor,
-/// so the close is not retried: the number may have been reused by an
-/// unrelated descriptor. Instead `file`, which is still open, is synced, and
-/// that sync's result answers the question. Any other close error is
-/// returned as is.
+/// Two outcomes leave it unknown whether the data was written, and both are
+/// answered by syncing `file`, which is still open:
+///
+/// - The duplicate could not be created, for example because the process is
+///   at its descriptor limit. Failing would fail a download whose data was
+///   written, and the sync needs no new descriptor.
+/// - The close returned `EINTR`: a signal interrupted the flush. Linux has
+///   already released the duplicate's descriptor, so the close is not
+///   retried, because the number may have been reused by an unrelated
+///   descriptor.
+///
+/// Any other close error is returned as is.
 #[cfg(any(target_os = "linux", target_os = "android", all(test, unix)))]
-fn resolve_close(closed: nix::Result<()>, file: &std::fs::File) -> std::io::Result<()> {
+fn resolve_close(
+    closed: std::io::Result<nix::Result<()>>,
+    file: &std::fs::File,
+) -> std::io::Result<()> {
     match closed {
-        Ok(()) => Ok(()),
+        Ok(Ok(())) => Ok(()),
         // `sync_data` retries its own `EINTR`; the descriptor stays valid.
-        Err(nix::errno::Errno::EINTR) => file.sync_data(),
-        Err(errno) => Err(std::io::Error::from(errno)),
+        Ok(Err(nix::errno::Errno::EINTR)) | Err(_) => file.sync_data(),
+        Ok(Err(errno)) => Err(std::io::Error::from(errno)),
     }
 }
 
@@ -249,19 +258,22 @@ mod tests {
         assert_eq!(contents, b"payload");
     }
 
-    /// A close interrupted by a signal is resolved by syncing the still-open
-    /// file, and other close errors are returned as they are.
+    /// A duplicate that can't be created, or a close interrupted by a signal,
+    /// is resolved by syncing the still-open file. Other close errors are
+    /// returned as they are.
     #[cfg(unix)]
     #[cfg_attr(miri, ignore)]
     #[test]
-    fn interrupted_close_is_resolved_by_syncing_the_open_file() {
+    fn unknown_close_outcomes_are_resolved_by_syncing_the_open_file() {
         use nix::errno::Errno;
 
         let file = tempfile::tempfile().unwrap();
 
-        super::resolve_close(Ok(()), &file).unwrap();
-        super::resolve_close(Err(Errno::EINTR), &file).unwrap();
-        let error = super::resolve_close(Err(Errno::EIO), &file).unwrap_err();
+        super::resolve_close(Ok(Ok(())), &file).unwrap();
+        super::resolve_close(Ok(Err(Errno::EINTR)), &file).unwrap();
+        let descriptor_limit = std::io::Error::from_raw_os_error(libc::EMFILE);
+        super::resolve_close(Err(descriptor_limit), &file).unwrap();
+        let error = super::resolve_close(Ok(Err(Errno::EIO)), &file).unwrap_err();
         assert_eq!(error.raw_os_error(), Some(libc::EIO));
     }
 
