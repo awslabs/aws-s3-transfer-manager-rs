@@ -22,6 +22,8 @@
 //! [`Handle`] identifies the file a path names, so that two paths can be
 //! compared. [`open_without_blocking`] opens a file without waiting for a
 //! FIFO writer, and [`restore_blocking`] clears that mode on the handle.
+//! [`FileSnapshot`] records an upload source's size and modification time so
+//! that a change during the upload can be detected.
 //!
 //! The `_async` helpers keep blocking filesystem calls off async worker
 //! threads: natively through `tokio::fs` or tokio's blocking pool, and inline
@@ -33,6 +35,7 @@ use std::io;
 #[cfg(any(unix, windows, target_os = "wasi"))]
 use std::mem::MaybeUninit;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::io::PartBuffer;
 
@@ -210,6 +213,62 @@ fn read_exact_at_unix(file: &File, dst: &mut [MaybeUninit<u8>], offset: u64) -> 
             _ => Err(io::Error::last_os_error()),
         }
     })
+}
+
+/// The size and modification time of an upload source when it was opened.
+///
+/// A later sample of the same open file that differs means the file was
+/// written, truncated or extended during the upload. Renaming or replacing the
+/// path doesn't change the open file, so it isn't reported. The modification
+/// time is compared only when the platform reported one at the start. A write
+/// that changes neither the size nor, within the filesystem's timestamp
+/// resolution, the modification time is not detected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FileSnapshot {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl FileSnapshot {
+    /// Records the size and modification time in `metadata`.
+    pub(crate) fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+        Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+        }
+    }
+
+    /// Returns the recorded size in bytes.
+    pub(crate) fn len(&self) -> u64 {
+        self.len
+    }
+
+    /// Returns an error when `file` no longer has the recorded size or
+    /// modification time, or when its metadata cannot be read.
+    pub(crate) fn check_unchanged(&self, file: &File) -> io::Result<()> {
+        let current = Self::from_metadata(&file.metadata()?);
+        if current.len != self.len {
+            return Err(source_changed_size(self.len, current.len));
+        }
+        if self.modified.is_some() && current.modified != self.modified {
+            return Err(source_changed("its modification time changed".to_owned()));
+        }
+        Ok(())
+    }
+}
+
+/// The error for an upload source whose size is no longer `expected` bytes.
+pub(crate) fn source_changed_size(expected: u64, actual: u64) -> io::Error {
+    source_changed(format!(
+        "its size changed from {expected} to {actual} bytes"
+    ))
+}
+
+fn source_changed(detail: String) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("the file changed while it was being uploaded: {detail}"),
+    )
 }
 
 /// Reads exactly enough bytes to fill every writable run in `dst`.
@@ -832,6 +891,87 @@ mod tests {
             .memory_budget(MemoryBudgetConfig::Limit(ByteSize::new(1024 * 1024)))
             .build()
             .unwrap()
+    }
+
+    fn snapshot_of(file: &File) -> FileSnapshot {
+        FileSnapshot::from_metadata(&file.metadata().unwrap())
+    }
+
+    /// Sets the modification time of `file` to `seconds` after the epoch.
+    fn set_modified(file: &File, seconds: u64) {
+        file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+            .unwrap();
+    }
+
+    #[test]
+    fn file_snapshot_accepts_an_unchanged_file() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(tmp.path(), b"contents").unwrap();
+        let file = File::open(tmp.path()).unwrap();
+        let snapshot = snapshot_of(&file);
+        assert_eq!(snapshot.len(), 8);
+        snapshot.check_unchanged(&file).unwrap();
+    }
+
+    #[test]
+    fn file_snapshot_rejects_growth_and_truncation() {
+        for contents in [&b"contents and more"[..], &b"cont"[..]] {
+            let tmp = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(tmp.path(), b"contents").unwrap();
+            let file = File::open(tmp.path()).unwrap();
+            let snapshot = snapshot_of(&file);
+
+            std::fs::write(tmp.path(), contents).unwrap();
+
+            let error = snapshot.check_unchanged(&file).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("size changed from 8 to {} bytes", contents.len())),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn file_snapshot_rejects_a_same_size_rewrite() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(tmp.path(), b"original").unwrap();
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(tmp.path())
+            .unwrap();
+        set_modified(&file, 1_000_000);
+        let snapshot = snapshot_of(&file);
+
+        // The same size, with a later modification time set explicitly so the
+        // test does not depend on the filesystem's timestamp resolution.
+        std::fs::write(tmp.path(), b"replaced").unwrap();
+        set_modified(&file, 2_000_000);
+
+        let error = snapshot.check_unchanged(&file).unwrap_err();
+        assert!(
+            error.to_string().contains("modification time changed"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn file_snapshot_follows_the_open_file_when_the_path_is_replaced() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("source");
+        let replacement = directory.path().join("replacement");
+        std::fs::write(&path, b"original").unwrap();
+        let file = File::open(&path).unwrap();
+        let snapshot = snapshot_of(&file);
+
+        std::fs::write(&replacement, b"a longer replacement").unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+
+        snapshot.check_unchanged(&file).unwrap();
     }
 
     fn buf_prefix(buf: &impl Buf, limit: usize) -> Vec<u8> {

@@ -81,11 +81,13 @@ impl InputStream {
     /// A multipart upload reads each part from the file once, and every attempt of that part sends
     /// the same bytes.
     ///
-    /// A change during the upload is not detected: a file shortened below the recorded length
-    /// fails the upload, bytes past the recorded length are not uploaded, and bytes rewritten in
-    /// place are uploaded with checksums that match the rewritten data. To have S3 reject an object
-    /// that doesn't match the file as it was before the upload, calculate the file's checksum
-    /// first and supply it with
+    /// The upload records the file's size and modification time when it opens the file, and fails
+    /// if either has changed when it opens the file or after it reads each part. This includes a
+    /// file that grew, such as a log that is still being written. Renaming or replacing the path
+    /// does not fail the upload, which keeps reading the file it opened. A rewrite that changes
+    /// neither the size nor, within the filesystem's timestamp resolution, the modification time is
+    /// not detected. To have S3 reject an object that doesn't match the file as it was before the
+    /// upload, calculate the file's checksum first and supply it with
     /// [`ChecksumStrategy::with_expected_value`](crate::types::ChecksumStrategy::with_expected_value).
     ///
     /// The path must name a regular file, directly or through symbolic links.
@@ -184,7 +186,8 @@ impl InputStream {
         match self.inner {
             RawInputStream::Buf(bytes) => Ok(SdkBody::from(bytes)),
             RawInputStream::Fs(path_body) => {
-                let source = FileBodySource::new(path_body.open()?, buffer_pool);
+                let (file, snapshot) = path_body.open()?;
+                let source = FileBodySource::new(file, snapshot, buffer_pool);
                 let offset = path_body.offset;
                 let length = path_body.length;
                 if direct_io {

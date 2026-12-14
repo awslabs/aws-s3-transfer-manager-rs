@@ -26,7 +26,7 @@ use bytes::Bytes;
 use http_body_1x::{Body, Frame, SizeHint};
 use tokio::sync::mpsc;
 
-use crate::io::fs::read_exact_at;
+use crate::io::fs::{read_exact_at, FileSnapshot};
 use crate::io::PartBuffer;
 use crate::memory::{BufferPool, SegmentedBytes};
 
@@ -58,14 +58,19 @@ const FILE_BODY_READAHEAD: usize = 4;
 #[derive(Clone, Debug)]
 pub(crate) struct FileBodySource {
     file: Arc<File>,
+    /// The file's size and modification time when it was opened. Each attempt
+    /// checks the file against it after reading its last chunk.
+    snapshot: FileSnapshot,
     pool: BufferPool,
 }
 
 impl FileBodySource {
-    /// Wraps the opened `file` for use by every SDK and transfer-manager retry.
-    pub(crate) fn new(file: File, pool: BufferPool) -> Self {
+    /// Wraps the opened `file`, with its `snapshot` from when it was opened,
+    /// for use by every SDK and transfer-manager retry.
+    pub(crate) fn new(file: File, snapshot: FileSnapshot, pool: BufferPool) -> Self {
         Self {
             file: Arc::new(file),
+            snapshot,
             pool,
         }
     }
@@ -208,7 +213,17 @@ impl Body for DirectFileBody {
                 }
             }
 
-            if let Err(error) = read_exact_at(&this.source.file, buffer, this.offset) {
+            // The check runs before the last chunk is published: the HTTP
+            // layer may stop polling once it has the declared length.
+            let is_last = to_read as u64 == this.unread;
+            let read = read_exact_at(&this.source.file, buffer, this.offset).and_then(|()| {
+                if is_last {
+                    this.source.snapshot.check_unchanged(&this.source.file)
+                } else {
+                    Ok(())
+                }
+            });
+            if let Err(error) = read {
                 this.unread = 0;
                 this.progress.terminate();
                 this.buffer = None;
@@ -385,9 +400,16 @@ async fn read_task(
             return;
         }
         let file = Arc::clone(&source.file);
+        let snapshot = source.snapshot;
+        let is_last = to_read as u64 == remaining;
 
         let read_result = tokio::task::spawn_blocking(move || -> io::Result<SegmentedBytes> {
             read_exact_at(&file, &mut buffer, read_offset)?;
+            // Checked before the last chunk is sent: the HTTP layer may stop
+            // polling once it has the declared length.
+            if is_last {
+                snapshot.check_unchanged(&file)?;
+            }
             Ok(buffer.freeze())
         })
         .await;
@@ -467,7 +489,9 @@ mod tests {
     }
 
     fn source(path: &Path, pool: &BufferPool) -> FileBodySource {
-        FileBodySource::new(File::open(path).unwrap(), pool.clone())
+        let file = File::open(path).unwrap();
+        let snapshot = FileSnapshot::from_metadata(&file.metadata().unwrap());
+        FileBodySource::new(file, snapshot, pool.clone())
     }
 
     fn poll_body_once<B>(body: &mut B) -> Poll<Option<Result<Frame<Bytes>, B::Error>>>
@@ -839,6 +863,86 @@ mod tests {
 
             assert_eq!(collect_body(body).await.unwrap(), original);
             assert_eq!(collect_body(retry).await.unwrap(), original);
+            assert_eq!(pool.metrics().in_use_bytes(), 0);
+        }
+    }
+
+    /// Appends to `path` so the file no longer matches its snapshot.
+    fn append(path: &Path, contents: &[u8]) {
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        file.write_all(contents).unwrap();
+    }
+
+    #[cfg_attr(miri, ignore)] // Tokio's I/O driver uses unsupported platform FFI under Miri.
+    #[tokio::test]
+    async fn file_body_fails_when_the_file_grows_after_it_was_opened() {
+        let payload = vec![0x5a; FILE_BODY_CHUNK_SIZE + 17];
+        for direct_io in [true, false] {
+            let tmp = write_tempfile(&payload);
+            let pool = test_pool();
+            let stream = InputStream::read_from().path(tmp.path()).build().unwrap();
+            let body = stream.into_sdk_body(direct_io, pool.clone()).unwrap();
+            append(tmp.path(), b"appended");
+
+            let error = collect_body(body).await.unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("size changed from 1048593 to 1048601 bytes"),
+                "{error}"
+            );
+            assert_eq!(pool.metrics().in_use_bytes(), 0);
+        }
+    }
+
+    #[cfg_attr(miri, ignore)] // Tokio's I/O driver uses unsupported platform FFI under Miri.
+    #[tokio::test]
+    async fn direct_body_fails_when_the_file_grows_between_chunks() {
+        // Two chunks, so the file changes after the first chunk is emitted.
+        let payload = vec![0x5a; FILE_BODY_CHUNK_SIZE + 17];
+        let tmp = write_tempfile(&payload);
+        let pool = test_pool();
+        let mut body = DirectFileBody::new(source(tmp.path(), &pool), 0, payload.len() as u64);
+
+        let first = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(first.is_data());
+        drop(first);
+        append(tmp.path(), b"appended");
+
+        let error = collect_body(body).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("changed while it was being uploaded"),
+            "{error}"
+        );
+        assert_eq!(pool.metrics().in_use_bytes(), 0);
+    }
+
+    #[cfg_attr(miri, ignore)] // Tokio's I/O driver uses unsupported platform FFI under Miri.
+    #[tokio::test]
+    async fn file_body_retry_fails_after_the_file_changed() {
+        let payload = b"original contents";
+        for direct_io in [true, false] {
+            let tmp = write_tempfile(payload);
+            let pool = test_pool();
+            let stream = InputStream::read_from().path(tmp.path()).build().unwrap();
+            let body = stream.into_sdk_body(direct_io, pool.clone()).unwrap();
+            let retry = body.try_clone().expect("file body should be retryable");
+
+            assert_eq!(collect_body(body).await.unwrap(), payload);
+            append(tmp.path(), b" and more");
+
+            let error = collect_body(retry).await.unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("changed while it was being uploaded"),
+                "{error}"
+            );
             assert_eq!(pool.metrics().in_use_bytes(), 0);
         }
     }
