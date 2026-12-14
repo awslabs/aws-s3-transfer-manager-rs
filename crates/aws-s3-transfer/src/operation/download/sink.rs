@@ -106,9 +106,59 @@ impl SinkWrite for FileSink {
         Ok(())
     }
 
+    /// Truncates the file to the payload length. For a file the transfer
+    /// manager created, then closes a duplicate of its descriptor and returns
+    /// any error the close reports.
+    ///
+    /// Some filesystems, among them NFS, SMB and FUSE, report a failed write
+    /// only when a descriptor for the file is closed. The download's writers
+    /// share this file by reference, so finalize closes a duplicate rather than
+    /// the file itself. A caller-provided file is left alone: closing any of
+    /// its descriptors would release POSIX record locks the caller holds.
     fn finalize(&self, expected_download_len: u64) -> std::io::Result<()> {
-        self.file.set_len(expected_download_len)
+        self.file.set_len(expected_download_len)?;
+        if self.owns_file {
+            close_duplicate(&self.file)?;
+        }
+        Ok(())
     }
+}
+
+/// Closes a duplicate of `file`'s descriptor and returns any error the close
+/// reports.
+///
+/// On Linux every close of a descriptor for a file calls the filesystem's
+/// flush operation, not only the last close, so closing a duplicate surfaces a
+/// write-back error while `file` stays open for the writes that share it.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn close_duplicate(file: &std::fs::File) -> std::io::Result<()> {
+    resolve_close(nix::unistd::close(file.try_clone()?), file)
+}
+
+/// Turns the result of closing a duplicate of `file` into the download's
+/// result.
+///
+/// `EINTR` means a signal interrupted the flush, so whether the data was
+/// written is unknown. Linux has already released the duplicate's descriptor,
+/// so the close is not retried: the number may have been reused by an
+/// unrelated descriptor. Instead `file`, which is still open, is synced, and
+/// that sync's result answers the question. Any other close error is
+/// returned as is.
+#[cfg(any(target_os = "linux", target_os = "android", all(test, unix)))]
+fn resolve_close(closed: nix::Result<()>, file: &std::fs::File) -> std::io::Result<()> {
+    match closed {
+        Ok(()) => Ok(()),
+        // `sync_data` retries its own `EINTR`; the descriptor stays valid.
+        Err(nix::errno::Errno::EINTR) => file.sync_data(),
+        Err(errno) => Err(std::io::Error::from(errno)),
+    }
+}
+
+/// Elsewhere, closing a duplicate gives the filesystem no chance to report a
+/// write-back error, so there is nothing to check.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn close_duplicate(_file: &std::fs::File) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// Builds the [`SinkWrite`] that receives one disk download's positioned writes,
@@ -170,6 +220,49 @@ mod tests {
 
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
         assert_eq!(std::fs::read(&path).unwrap(), b"header");
+    }
+
+    /// Finalizing an owned file truncates it to the payload length, keeps the
+    /// written bytes, and leaves the file usable through the sink's handle.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn file_sink_finalize_closes_a_duplicate_and_keeps_the_file_open() {
+        use std::io::{Read, Seek};
+
+        use super::{FileSink, SinkWrite};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.bin");
+        std::fs::write(&path, b"payload-and-stale-tail").unwrap();
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let mut reader = file.try_clone().unwrap();
+
+        FileSink::new(file, true).finalize(7).unwrap();
+
+        let mut contents = Vec::new();
+        reader.rewind().unwrap();
+        reader.read_to_end(&mut contents).unwrap();
+        assert_eq!(contents, b"payload");
+    }
+
+    /// A close interrupted by a signal is resolved by syncing the still-open
+    /// file, and other close errors are returned as they are.
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn interrupted_close_is_resolved_by_syncing_the_open_file() {
+        use nix::errno::Errno;
+
+        let file = tempfile::tempfile().unwrap();
+
+        super::resolve_close(Ok(()), &file).unwrap();
+        super::resolve_close(Err(Errno::EINTR), &file).unwrap();
+        let error = super::resolve_close(Err(Errno::EIO), &file).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::EIO));
     }
 
     #[cfg(target_os = "linux")]

@@ -486,10 +486,6 @@ impl ManagedDownloadHandle {
     /// [`cleanup`](Self::cleanup) nor drop acts on that name afterwards.
     async fn finalize(&mut self) -> Result<(), error::Error> {
         if let (Some(temp), Some(dest)) = (self.temp_path.take(), &self.dest_path) {
-            // TODO(vnext): consider an opt-in download durability policy. Managed
-            // path downloads would sync file data before rename and the parent
-            // directory after rename where supported. The latency and cross-platform
-            // semantics make this a client/API policy rather than the default.
             if let Err(e) = crate::io::fs::rename_async(&temp, dest).await {
                 let _ = crate::io::fs::remove_file_async(&temp).await;
                 return Err(error::io_at("renaming temporary file to", dest, e));

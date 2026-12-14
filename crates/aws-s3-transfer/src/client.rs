@@ -506,7 +506,8 @@ impl Client {
     /// and renamed into place when that object's download succeeds, replacing
     /// any file already at that path. A successful `join` means the operating
     /// system accepted every byte of each downloaded object and completed each
-    /// rename. The transfer manager does not call `sync_data` or `sync_all` on
+    /// rename. On Linux and Android, an error the filesystem reports when an
+    /// object's file is closed fails that object's download. The transfer manager does not call `sync_data` or `sync_all` on
     /// the files, or synchronize any directory, including the directories it
     /// creates, so success does not promise persistence across a system crash
     /// or power loss.
