@@ -43,7 +43,7 @@ pub(crate) fn copy_fields_to_put_object_request(
     put_object_builder
 }
 
-/// The object an append upload writes to, as its PutObject addresses it.
+/// The write offset, ETag and checksum algorithm an append's PutObject is sent with.
 #[derive(Debug, Clone)]
 pub(crate) struct AppendTarget {
     /// The object's size: where the append is written.

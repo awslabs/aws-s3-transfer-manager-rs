@@ -416,8 +416,7 @@ impl fmt::Display for AppendViolation {
             ),
             Self::NotDirectoryBucket => write!(
                 formatter,
-                "append is supported only for S3 Express One Zone directory buckets, whose names \
-                 end in --x-s3"
+                "append is supported only for S3 Express One Zone directory buckets"
             ),
         }
     }
@@ -425,10 +424,9 @@ impl fmt::Display for AppendViolation {
 
 impl std::error::Error for AppendViolation {}
 
-/// Checks the append inputs of `upload_input` for a body with `size_hint`, the body's bounds
-/// after `content_length` applies, sent to a bucket of `bucket_type`. Returns whether a HeadObject
-/// must run before PutObject: true for an append that leaves any of `write_offset_bytes`,
-/// `if_match` and the checksum algorithm unset, false otherwise.
+/// Checks that `upload_input` sets up an append correctly, and returns whether a HeadObject is
+/// needed to read the target values it left unset. Always `Ok(false)` for an upload that is not
+/// an append.
 pub(crate) fn validate_append(
     upload_input: &UploadInput,
     size_hint: SizeHint,
@@ -937,10 +935,15 @@ pub(crate) struct MultipartCompletion {
 /// succeeds or the transfer ends.
 #[derive(Debug)]
 pub(crate) enum UploadState {
-    /// Waiting to start CreateMPU or PutObject.
+    /// Waiting to start CreateMPU, HeadObject or PutObject.
     PendingInit {
         stream: Option<InputStream>,
         size_hint: SizeHint,
+        /// Whether the upload is sent as a multipart upload. Always false for an append.
+        multipart: bool,
+        /// Whether an append sends HeadObject before PutObject to read the target values the
+        /// request left unset. Always false for an upload that is not an append.
+        head_object_first: bool,
         init_in_flight: bool,
     },
     /// Multipart source production and part transmission are active.
