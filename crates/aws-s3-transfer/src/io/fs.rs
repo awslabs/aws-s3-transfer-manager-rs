@@ -239,6 +239,7 @@ impl FileSnapshot {
     }
 
     /// Returns the recorded size in bytes.
+    #[cfg(test)]
     pub(crate) fn len(&self) -> u64 {
         self.len
     }
@@ -246,7 +247,12 @@ impl FileSnapshot {
     /// Returns an error when `file` no longer has the recorded size or
     /// modification time, or when its metadata cannot be read.
     pub(crate) fn check_unchanged(&self, file: &File) -> io::Result<()> {
-        let current = Self::from_metadata(&file.metadata()?);
+        self.check_matches(&Self::from_metadata(&file.metadata()?))
+    }
+
+    /// Returns an error when `current` has a different size, or a different
+    /// modification time when this snapshot recorded one.
+    pub(crate) fn check_matches(&self, current: &FileSnapshot) -> io::Result<()> {
         if current.len != self.len {
             return Err(source_changed_size(self.len, current.len));
         }

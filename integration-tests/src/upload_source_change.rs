@@ -254,11 +254,11 @@ async fn multipart_fails_when_the_source_changes(target: Target) {
     t.shutdown().await;
 }
 
-/// A multipart upload from a file whose size changed after the `InputStream` was built, and
-/// before the transfer manager opened it, fails with `IOError` and aborts the upload.
-async fn multipart_fails_when_the_size_changes_before_the_upload_opens_it(target: Target) {
+/// A multipart upload from a file that grows, shrinks or is rewritten after the `InputStream` was
+/// built, and before the transfer manager opened it, fails with `IOError` and aborts the upload.
+async fn multipart_fails_when_the_source_changes_before_the_upload_opens_it(target: Target) {
     let t = target.connect().await;
-    for change in [Change::Grow, Change::Shrink] {
+    for change in Change::ALL {
         let source = tempfile::NamedTempFile::new().expect("create upload source");
         write_object_file(source.path(), 0x5543_0003, MULTIPART_LEN);
         // The file is opened after CreateMultipartUpload returns.
@@ -286,6 +286,6 @@ async fn multipart_fails_when_the_source_changes_mock_gp() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn multipart_fails_when_the_size_changes_before_the_upload_opens_it_mock_gp() {
-    multipart_fails_when_the_size_changes_before_the_upload_opens_it(Target::mock_gp()).await;
+async fn multipart_fails_when_the_source_changes_before_the_upload_opens_it_mock_gp() {
+    multipart_fails_when_the_source_changes_before_the_upload_opens_it(Target::mock_gp()).await;
 }

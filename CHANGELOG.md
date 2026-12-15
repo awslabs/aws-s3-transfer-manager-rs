@@ -15,10 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A file upload fails with `ErrorKind::IOError` if the file's size or modification time changes
   while it is uploaded, including a file that grows. The size and time are recorded when the file is
-  opened and checked again after each part is read. A file whose size changed between building the
-  `InputStream` and the upload starting also fails. Renaming or replacing the path during the upload
-  does not fail it. Such uploads used to succeed with a mix of old and new bytes, or without the
-  bytes past the original length.
+  opened and checked again after each part is read. When the length was taken from the file's size,
+  a file whose size or modification time changed between building the `InputStream` and the upload
+  opening it also fails. Renaming or replacing the path during the upload does not fail it. Such
+  uploads used to succeed with a mix of old and new bytes, or without the bytes past the original
+  length.
 - The `Display` of a failed HeadObject includes the HTTP status: `(404: NotFound)`, or `(403)` when
   there is no error code. A HEAD response has no body, so S3 sends no code for most failures. Other
   operations display as before.

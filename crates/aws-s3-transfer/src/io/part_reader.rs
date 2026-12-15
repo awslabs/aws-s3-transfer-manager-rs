@@ -1318,7 +1318,7 @@ mod test {
             path: tmp.path().to_path_buf(),
             offset: 10,
             length: 20,
-            file_len: None,
+            built: None,
         };
         let reader = PathBodyPartReader::new(path_body).unwrap();
         let stream_cx = test_stream_cx(5);
@@ -1364,7 +1364,7 @@ mod test {
             path: tmp.path().to_path_buf(),
             offset: 0,
             length,
-            file_len: None,
+            built: None,
         };
         let reader = PathBodyPartReader::new(path_body).unwrap();
         let stream_cx = test_stream_cx(5);
@@ -1391,7 +1391,7 @@ mod test {
             path: tmp.path().to_path_buf(),
             offset: 0,
             length: 3,
-            file_len: None,
+            built: None,
         };
         let reader = PathBodyPartReader::new(path_body).unwrap();
         let stream_cx = test_stream_cx(10);

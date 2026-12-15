@@ -82,12 +82,14 @@ impl InputStream {
     /// the same bytes.
     ///
     /// The upload records the file's size and modification time when it opens the file, and fails
-    /// if either has changed when it opens the file or after it reads each part. This includes a
-    /// file that grew, such as a log that is still being written. Renaming or replacing the path
-    /// does not fail the upload, which keeps reading the file it opened. A rewrite that changes
-    /// neither the size nor, within the filesystem's timestamp resolution, the modification time is
-    /// not detected. To have S3 reject an object that doesn't match the file as it was before the
-    /// upload, calculate the file's checksum first and supply it with
+    /// if either has changed after it reads each part. When the length was taken from the file's
+    /// size, the upload also fails if the file it opens no longer has the size and modification
+    /// time read when this stream was built. This includes a file that grew, such as a log that is
+    /// still being written. Renaming or replacing the path does not fail the upload, which keeps
+    /// reading the file it opened. A rewrite that changes neither the size nor, within the
+    /// filesystem's timestamp resolution, the modification time is not detected. To have S3 reject
+    /// an object that doesn't match the file as it was before the upload, calculate the file's
+    /// checksum first and supply it with
     /// [`ChecksumStrategy::with_expected_value`](crate::types::ChecksumStrategy::with_expected_value).
     ///
     /// The path must name a regular file, directly or through symbolic links.
