@@ -28,7 +28,6 @@ use crate::io::walk::{
     FsEntry, FsWalk, FsWalkContext, FsWalker, S3Walk, S3WalkContext, S3Walker, SortOrder,
     WalkErrorKind,
 };
-use crate::operation::sync::input::DeleteMode;
 
 // What one side holds at the key the merge has reached.
 #[derive(Debug, Clone)]
@@ -451,6 +450,8 @@ pub(crate) struct Walk<S: KeyStream, D: KeyStream> {
     // reads as "nothing is there" — so carrying on would read every key the other side still
     // holds as absent, and delete mode would remove all of them.
     ended_by_failure: bool,
+    // Whether the local walk resolves symlinks. The run checks this against its own delete mode.
+    follow_symlinks: bool,
 }
 
 impl<S: KeyStream, D: KeyStream> Walk<S, D> {
@@ -460,7 +461,20 @@ impl<S: KeyStream, D: KeyStream> Walk<S, D> {
             dst: Side::new(destination),
             incomplete: false,
             ended_by_failure: false,
+            follow_symlinks: false,
         }
+    }
+
+    // The walker passes the local walk's symlink setting to the run. SyncTransfer checks it against
+    // the run's delete mode in its constructor.
+    #[must_use]
+    fn with_follow_symlinks(mut self, follow: bool) -> Self {
+        self.follow_symlinks = follow;
+        self
+    }
+
+    pub(crate) fn follows_symlinks(&self) -> bool {
+        self.follow_symlinks
     }
 
     // The next key either side holds, or the failure that interrupted one of them.
@@ -625,7 +639,6 @@ impl<S: KeyStream, D: KeyStream> Walk<S, D> {
 pub(crate) struct WalkerBuilder {
     filter: Option<Arc<KeyFilter>>,
     follow_symlinks: bool,
-    delete_mode: DeleteMode,
 }
 
 impl WalkerBuilder {
@@ -644,14 +657,6 @@ impl WalkerBuilder {
         self
     }
 
-    // Whether the run deletes destination keys. `uploading` and `downloading` refuse delete mode
-    // together with symlink following.
-    #[must_use]
-    pub(crate) fn delete_mode(mut self, delete_mode: DeleteMode) -> Self {
-        self.delete_mode = delete_mode;
-        self
-    }
-
     #[must_use]
     pub(crate) fn build(self) -> Walker {
         Walker {
@@ -659,7 +664,6 @@ impl WalkerBuilder {
                 .filter
                 .unwrap_or_else(|| Arc::new(KeyFilter::new(Vec::new()))),
             follow_symlinks: self.follow_symlinks,
-            delete_mode: self.delete_mode,
         }
     }
 }
@@ -669,24 +673,11 @@ impl WalkerBuilder {
 pub(crate) struct Walker {
     filter: Arc<KeyFilter>,
     follow_symlinks: bool,
-    delete_mode: DeleteMode,
 }
 
 impl Walker {
     pub(crate) fn builder() -> WalkerBuilder {
         WalkerBuilder::default()
-    }
-
-    // With following on, two keys can name one local file, and a delete under one key removes the
-    // file the other key names. Sync does not support that pair. With following off, a link is a
-    // file of its own, and deleting it never reaches its target.
-    fn check_supported(&self) -> Result<(), crate::error::Error> {
-        if self.follow_symlinks && self.delete_mode == DeleteMode::On {
-            return Err(crate::error::invalid_input(
-                "delete mode is not supported when symbolic links are followed",
-            ));
-        }
-        Ok(())
     }
 
     // Build both streams against the two roots and start the merge for an upload.
@@ -699,12 +690,13 @@ impl Walker {
         &self,
         ctx: LocalAndBucket,
     ) -> Result<Walk<FsWalk, S3Walk>, crate::error::Error> {
-        self.check_supported()?;
         let root = ctx.local_root.clone();
         let local = self.local_walk(ctx.local_root);
         let remote = self.remote_walk(ctx.client, ctx.bucket, ctx.prefix)?;
         // Only the source walks a filesystem; a listing names its own lost keys.
-        Ok(Walk::new(local, remote).with_roots(Some(root), None))
+        Ok(Walk::new(local, remote)
+            .with_follow_symlinks(self.follow_symlinks)
+            .with_roots(Some(root), None))
     }
 
     // The same two roots the other way round: the listing is the source and the local tree is
@@ -716,11 +708,12 @@ impl Walker {
         &self,
         ctx: LocalAndBucket,
     ) -> Result<Walk<S3Walk, LocalDestination>, crate::error::Error> {
-        self.check_supported()?;
         let root = ctx.local_root.clone();
         let remote = self.remote_walk(ctx.client, ctx.bucket, ctx.prefix)?;
         let local = LocalDestination::new(self.local_walk(ctx.local_root), &root);
-        Ok(Walk::new(remote, local).with_roots(None, Some(root)))
+        Ok(Walk::new(remote, local)
+            .with_follow_symlinks(self.follow_symlinks)
+            .with_roots(None, Some(root)))
     }
 
     // The merge depends on all three of these, so this layer fixes them and a caller never
@@ -2689,44 +2682,6 @@ mod tests {
                     .build()
             )
             .is_ok());
-    }
-
-    // Delete mode with symlink following is refused for uploads and downloads. The other three
-    // pairings of the two settings build.
-    #[tokio::test]
-    async fn delete_mode_is_refused_when_symlinks_are_followed() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let ctx = || {
-            LocalAndBucket::builder()
-                .local_root(dir.path())
-                .client(a_client())
-                .bucket("amzn-s3-demo-bucket")
-                .build()
-        };
-        for (follow, delete_mode) in [
-            (true, DeleteMode::On),
-            (true, DeleteMode::Off),
-            (false, DeleteMode::On),
-            (false, DeleteMode::Off),
-        ] {
-            let walker = || {
-                Walker::builder()
-                    .follow_symlinks(follow)
-                    .delete_mode(delete_mode)
-                    .build()
-            };
-            let refused = follow && delete_mode == DeleteMode::On;
-            assert_eq!(
-                walker().uploading(ctx()).is_err(),
-                refused,
-                "an upload with follow {follow} and {delete_mode:?}"
-            );
-            assert_eq!(
-                walker().downloading(ctx()).is_err(),
-                refused,
-                "a download with follow {follow} and {delete_mode:?}"
-            );
-        }
     }
 
     #[tokio::test]

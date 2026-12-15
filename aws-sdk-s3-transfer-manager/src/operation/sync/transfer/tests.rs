@@ -51,7 +51,8 @@ fn uploading(
                 delete_mode: DeleteMode::On,
                 failure_policy: FailedTransferPolicy::Continue,
             },
-        ),
+        )
+        .expect("a supported run"),
         ctx,
     )
 }
@@ -194,7 +195,8 @@ async fn a_deferred_verdict_is_skipped_and_shortens_the_plan() {
             delete_mode: DeleteMode::On,
             failure_policy: FailedTransferPolicy::Continue,
         },
-    );
+    )
+    .expect("a supported run");
 
     let paired = drive(&transfer).await;
     assert_eq!(paired, 2);
@@ -355,7 +357,8 @@ fn downloading_into_with(
             delete_mode,
             failure_policy: FailedTransferPolicy::Continue,
         },
-    );
+    )
+    .expect("a supported run");
     (transfer, ctx, rx)
 }
 
@@ -736,7 +739,8 @@ async fn a_download_asks_for_the_key_under_its_prefix() {
             delete_mode: DeleteMode::Off,
             failure_policy: FailedTransferPolicy::Continue,
         },
-    );
+    )
+    .expect("a supported run");
     run_managed(&transfer, &ctx, rx).await;
 
     let mut asked = asked.lock().clone();
@@ -903,7 +907,8 @@ async fn an_aborting_run_attaches_the_category_the_failure_had() {
             delete_mode: DeleteMode::Off,
             failure_policy: FailedTransferPolicy::Abort,
         },
-    );
+    )
+    .expect("a supported run");
 
     while let PollWork::Ready { io: mut work, .. } = transfer.poll_work() {
         transfer.execute(&mut work).await;
@@ -966,7 +971,8 @@ async fn a_listing_that_failed_does_not_release_the_part_batch() {
             delete_mode: DeleteMode::On,
             failure_policy: FailedTransferPolicy::Continue,
         },
-    );
+    )
+    .expect("a supported run");
 
     while let PollWork::Ready { io: mut work, .. } = transfer.poll_work() {
         transfer.execute(&mut work).await;
@@ -1941,7 +1947,8 @@ async fn an_aborting_run_answers_its_waiter_without_another_poll() {
             delete_mode: DeleteMode::On,
             failure_policy: FailedTransferPolicy::Abort,
         },
-    );
+    )
+    .expect("a supported run");
 
     ctx.handle
         .scheduler
@@ -1989,7 +1996,8 @@ async fn an_aborting_run_does_not_send_the_deletes_it_buffered() {
             delete_mode: DeleteMode::On,
             failure_policy: FailedTransferPolicy::Abort,
         },
-    );
+    )
+    .expect("a supported run");
 
     loop {
         match transfer.poll_work() {
@@ -2047,7 +2055,8 @@ async fn a_loop_warns_under_either_policy() {
                 delete_mode: DeleteMode::Off,
                 failure_policy: policy.clone(),
             },
-        );
+        )
+        .expect("a supported run");
 
         drive(&transfer).await;
 
@@ -2175,7 +2184,8 @@ async fn a_badly_described_key_ends_an_aborting_run() {
             delete_mode: DeleteMode::On,
             failure_policy: FailedTransferPolicy::Abort,
         },
-    );
+    )
+    .expect("a supported run");
 
     drive(&transfer).await;
 
@@ -2514,7 +2524,8 @@ async fn a_key_the_listing_described_badly_is_kept_as_a_failure() {
             delete_mode: DeleteMode::On,
             failure_policy: FailedTransferPolicy::Continue,
         },
-    );
+    )
+    .expect("a supported run");
 
     assert_eq!(
         drive(&transfer).await,
@@ -2601,7 +2612,8 @@ async fn the_scheduler_gets_the_run_to_the_end_on_its_own() {
             delete_mode: DeleteMode::On,
             failure_policy: FailedTransferPolicy::Continue,
         },
-    );
+    )
+    .expect("a supported run");
 
     ctx.handle
         .scheduler
@@ -2690,7 +2702,8 @@ async fn the_item_that_drains_the_merge_answers_the_waiter() {
             delete_mode: DeleteMode::On,
             failure_policy: FailedTransferPolicy::Continue,
         },
-    );
+    )
+    .expect("a supported run");
 
     let mut work = match transfer.poll_work() {
         PollWork::Ready { io, .. } => io,
@@ -2816,7 +2829,8 @@ fn uploading_with_policy(
             delete_mode: DeleteMode::On,
             failure_policy,
         },
-    );
+    )
+    .expect("a supported run");
     (transfer, ctx)
 }
 
@@ -3013,7 +3027,8 @@ async fn a_transfer_decided_on_an_absent_source_does_not_strand_the_rest() {
             delete_mode: DeleteMode::On,
             failure_policy: FailedTransferPolicy::Continue,
         },
-    );
+    )
+    .expect("a supported run");
 
     let paired = drive(&transfer).await;
     assert_eq!(paired, 2);
@@ -3099,7 +3114,8 @@ async fn an_uploaded_key_is_named_under_the_runs_prefix() {
             delete_mode: DeleteMode::On,
             failure_policy: FailedTransferPolicy::Continue,
         },
-    );
+    )
+    .expect("a supported run");
 
     ctx.handle
         .scheduler
@@ -3156,7 +3172,8 @@ fn with_spawner(
             delete_mode: DeleteMode::On,
             failure_policy,
         },
-    );
+    )
+    .expect("a supported run");
     (transfer, ctx)
 }
 
@@ -3192,7 +3209,8 @@ fn deleting_with_policy(
             delete_mode,
             failure_policy,
         },
-    );
+    )
+    .expect("a supported run");
     (transfer, ctx)
 }
 
@@ -3228,7 +3246,8 @@ where
             delete_mode: DeleteMode::Off,
             failure_policy: FailedTransferPolicy::Continue,
         },
-    );
+    )
+    .expect("a supported run");
     (transfer, ctx)
 }
 
@@ -3263,7 +3282,8 @@ fn deleting_with(
             delete_mode,
             failure_policy: FailedTransferPolicy::Continue,
         },
-    );
+    )
+    .expect("a supported run");
     (transfer, ctx)
 }
 
@@ -3732,7 +3752,8 @@ async fn a_qualified_key_reaches_the_bucket() {
             delete_mode: DeleteMode::On,
             failure_policy: FailedTransferPolicy::Continue,
         },
-    );
+    )
+    .expect("a supported run");
 
     ctx.handle
         .scheduler
@@ -3938,8 +3959,73 @@ fn upload_run(
             delete_mode: DeleteMode::On,
             failure_policy: FailedTransferPolicy::Continue,
         },
-    );
+    )
+    .expect("a supported run");
     (transfer, ctx)
+}
+
+// Delete mode is a run setting. The run refuses uploads and downloads that combine symlink
+// following with delete mode. The walker does not carry a second copy of the setting.
+#[tokio::test]
+async fn a_run_refuses_delete_mode_with_symlink_following() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let client = a_bucket_holding(&[]);
+    let settings = || RunSettings {
+        max_children: 2,
+        delete_mode: DeleteMode::On,
+        failure_policy: FailedTransferPolicy::Continue,
+    };
+    let walker = || Walker::builder().follow_symlinks(true).build();
+
+    let config = crate::Config::builder().client(client.clone()).build();
+    let handle = crate::client::Handle::test_handle_tokio(config);
+    let (ctx, _rx) = TransferContext::new(handle);
+    let walk = walker()
+        .uploading(
+            LocalAndBucket::builder()
+                .local_root(dir.path())
+                .client(client.clone())
+                .bucket(B)
+                .build(),
+        )
+        .expect("an ordinary bucket builds");
+    let upload = SyncTransfer::new(
+        ctx,
+        walk,
+        Mode::default().uploading(),
+        Arc::new(SpawnEnded::new(0, false)),
+        Arc::new(DeleteFromBucket::new(client.clone(), B, None)),
+        settings(),
+    );
+    assert!(
+        upload.is_err(),
+        "an upload ran with delete mode and symlink following"
+    );
+
+    let config = crate::Config::builder().client(client.clone()).build();
+    let handle = crate::client::Handle::test_handle_managed(config);
+    let (ctx, _rx) = TransferContext::new(handle);
+    let walk = walker()
+        .downloading(
+            LocalAndBucket::builder()
+                .local_root(dir.path())
+                .client(client)
+                .bucket(B)
+                .build(),
+        )
+        .expect("an ordinary bucket builds");
+    let download = SyncTransfer::new(
+        ctx.clone(),
+        walk,
+        Mode::default().downloading(),
+        Arc::new(SpawnDownload::new(ctx.handle.clone(), B, None, dir.path())),
+        Arc::new(DeleteFromLocalTree::new(dir.path())),
+        settings(),
+    );
+    assert!(
+        download.is_err(),
+        "a download ran with delete mode and symlink following"
+    );
 }
 
 #[cfg(unix)]
@@ -4069,8 +4155,8 @@ async fn through_a_destination_link(delete_mode: DeleteMode) -> Vec<String> {
         .collect()
 }
 
-// With following off and delete mode on, a link the bucket has no key for is deleted as a file of
-// its own, and the delete never reaches what the link points at.
+// With following off, delete mode removes a link the bucket has no key for as a file of its own.
+// The delete never reaches what the link points at.
 #[cfg(unix)]
 #[cfg_attr(miri, ignore)]
 #[tokio::test]
@@ -4486,7 +4572,8 @@ mod real_bucket {
                 delete_mode,
                 failure_policy: FailedTransferPolicy::Continue,
             },
-        );
+        )
+        .expect("a supported run");
         ctx.handle
             .scheduler
             .enqueue_transfer(Box::new(transfer.clone()));
@@ -4533,7 +4620,8 @@ mod real_bucket {
                 delete_mode,
                 failure_policy: FailedTransferPolicy::Continue,
             },
-        );
+        )
+        .expect("a supported run");
         ctx.handle
             .scheduler
             .enqueue_transfer(Box::new(transfer.clone()));
@@ -4775,7 +4863,8 @@ mod real_bucket {
                 delete_mode: DeleteMode::Off,
                 failure_policy: FailedTransferPolicy::Abort,
             },
-        );
+        )
+        .expect("a supported run");
         ctx.handle
             .scheduler
             .enqueue_transfer(Box::new(transfer.clone()));

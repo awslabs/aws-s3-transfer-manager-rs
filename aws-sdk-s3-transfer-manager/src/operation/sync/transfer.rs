@@ -150,9 +150,16 @@ where
         spawner: Arc<dyn SpawnChild<S::Source>>,
         deleter: Arc<dyn DeleteKeys>,
         settings: RunSettings,
-    ) -> Self {
+    ) -> Result<Self, crate::error::Error> {
+        // Delete mode is a run setting. With following on, two keys can name one local file. A
+        // delete under one key removes the file the other key names.
+        if walk.follows_symlinks() && settings.delete_mode == DeleteMode::On {
+            return Err(crate::error::invalid_input(
+                "delete mode is not supported when symbolic links are followed",
+            ));
+        }
         let namespace = deleter.namespace();
-        Self {
+        Ok(Self {
             inner: Arc::new(Inner {
                 ctx,
                 comparison,
@@ -162,7 +169,7 @@ where
                 failure_policy: settings.failure_policy,
                 state: Mutex::new(State::new(walk, settings.max_children, namespace)),
             }),
-        }
+        })
     }
 
     // Return true when the comparison reached every key and the finished run has no work
