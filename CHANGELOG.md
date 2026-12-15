@@ -11,11 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `Error::http_status` returns the HTTP status of a failed service response.
 - `upload().append(true)` appends the body to an object in an S3 Express One Zone directory bucket,
-  creating the object if it does not exist. `write_offset_bytes`, `if_match` and the checksum
-  algorithm address the object; when any is unset, the upload reads it from HeadObject first.
+  creating the object if it does not exist. `write_offset_bytes`, `if_match` and the algorithm of
+  `checksum_strategy` address the object; when any is unset, the upload reads it from HeadObject
+  first.
 
 ### Changed
 
+- `UploadOutput::checksum_algorithm` is set for single-request uploads too, not only for multipart
+  uploads.
 - The `Display` of a failed HeadObject includes the HTTP status: `(404: NotFound)`, or `(403)` when
   there is no error code. A HEAD response has no body, so S3 sends no code for most failures. Other
   operations display as before.

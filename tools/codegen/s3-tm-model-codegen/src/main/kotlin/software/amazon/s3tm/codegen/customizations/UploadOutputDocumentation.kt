@@ -40,13 +40,22 @@ object UploadOutputDocumentation {
                 }
                 else -> upstream
             }
+            // S3 answers an append with the checksum of the request's data in its checksum value
+            // members, so those values are not of the object.
+            val appendNote = if ("PutObject" in responses && member.memberName.startsWith("Checksum") &&
+                member.memberName !in setOf("ChecksumAlgorithm", "ChecksumType")
+            ) "For an append upload, the checksum of the appended data only, not of the object." else ""
+            // Transfer Manager fills ChecksumAlgorithm for single-request uploads too, so its
+            // response provenance is stated in `meaning` instead.
+            val transferFilled = member.memberName == "ChecksumAlgorithm"
             val presence = when {
-                responses.isEmpty() -> ""
+                responses.isEmpty() || transferFilled -> ""
                 "PutObject" !in responses -> "Not returned for single-request uploads."
                 responses == listOf("PutObject") -> "Only returned for single-request uploads."
                 else -> ""
             }
             val lifecycle = when {
+                transferFilled -> ""
                 "CreateMultipartUpload" in responses && "CompleteMultipartUpload" in responses ->
                     "For multipart uploads, the completion response replaces the initiation value, including when absent."
                 "CreateMultipartUpload" in responses ->
@@ -60,10 +69,12 @@ object UploadOutputDocumentation {
                     "Describes lifecycle handling of an incomplete upload at initiation, " +
                         "not a future abort of the completed object or Transfer Manager's cancellation policy."
                 "ChecksumAlgorithm" ->
-                    "Reports the initiation response's algorithm; it does not enable additional checksum calculation."
+                    "For a single-request upload, the algorithm of the checksum member set in the PutObject " +
+                        "response. For a multipart upload, the algorithm the CreateMultipartUpload response " +
+                        "reports. Unset when the response reports none."
                 "Size" ->
-                    "This is append-only object size, not general transfer length. Transfer Manager does not " +
-                        "initiate append uploads or populate this field from request length or transfer metrics."
+                    "The object's size after an append upload, as S3 reports it, not general transfer length. " +
+                        "Transfer Manager does not populate this field from request length or transfer metrics."
                 "RequestCharged" ->
                     "Reports the final request's charge status, " +
                         "not aggregate charges for initiation and part requests."
@@ -72,7 +83,7 @@ object UploadOutputDocumentation {
                         "CompleteMultipartUpload request, and the initiation and part requests are not reported."
                 else -> ""
             }
-            val transferDocs = listOf(presence, lifecycle, meaning).filter { it.isNotBlank() }
+            val transferDocs = listOf(presence, lifecycle, meaning, appendNote).filter { it.isNotBlank() }
                 .joinToString("\n\n") { "<p>$it</p>" }
             val docs = listOf(wording, transferDocs).filter { it.isNotBlank() }.joinToString("\n\n")
             output.addMember(member.toBuilder().addTrait(DocumentationTrait(docs)).build())

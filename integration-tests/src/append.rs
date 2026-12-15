@@ -20,7 +20,7 @@ use aws_s3_transfer::types::ChecksumStrategy;
 use crate::assertions::describe_error;
 use crate::harness::{target_tests, ClientOptions, Target, TmTestClient};
 use crate::test_util::data::{fill_object_bytes, object_bytes};
-use crate::test_util::object::{assert_nothing_stored, assert_stored_bytes};
+use crate::test_util::object::{assert_nothing_stored, assert_stored_bytes, digest, Alg};
 use crate::test_util::recorder::OperationRecorder;
 
 /// The logical key every test appends to.
@@ -90,6 +90,21 @@ async fn send_err(
     }
 }
 
+/// Panics unless `output` reports CRC64NVME with the checksum of the [`CHUNK`] bytes appended at
+/// `offset`. S3 answers an append with the checksum of the appended data, not of the object, so
+/// for `offset > 0` a whole-object checksum fails this.
+fn assert_appended_checksum(output: &UploadOutput, offset: u64) {
+    assert_eq!(
+        output.checksum_algorithm(),
+        Some(&aws_s3_transfer::types::ChecksumAlgorithm::Crc64Nvme)
+    );
+    assert_eq!(
+        output.checksum_crc64_nvme(),
+        Some(digest(Alg::Crc64Nvme, SEED, offset, CHUNK).as_str()),
+        "the checksum of the append at offset {offset}"
+    );
+}
+
 /// Panics unless `error` is a service error with `code` from `operation`.
 fn assert_service_error(error: &aws_s3_transfer::error::Error, operation: &str, code: &str) {
     assert_eq!(
@@ -116,6 +131,7 @@ async fn append_creates_missing_object(target: Target) {
 
     assert_eq!(output.size(), Some(CHUNK as i64));
     assert!(output.e_tag().is_some(), "append output has no ETag");
+    assert_appended_checksum(&output, 0);
     assert_eq!(recorder.count("HeadObject"), 1);
     assert_eq!(recorder.count("PutObject"), 1);
     assert_stored_bytes(&t, KEY, SEED, CHUNK).await;
@@ -140,6 +156,7 @@ async fn chained_appends_skip_head_object(target: Target) {
         )
         .await;
         assert_eq!(output.size(), Some(size + CHUNK as i64));
+        assert_appended_checksum(&output, size as u64);
         size = output.size().unwrap();
         etag = output.e_tag().map(str::to_owned);
     }
@@ -165,6 +182,7 @@ async fn append_to_uploaded_object_reads_head_object(target: Target) {
     let output = send(append_at(&client, &t, CHUNK)).await;
 
     assert_eq!(output.size(), Some(2 * CHUNK as i64));
+    assert_appended_checksum(&output, CHUNK);
     assert_eq!(recorder.count("HeadObject"), 1);
     assert_eq!(recorder.count("PutObject"), 1);
     assert_stored_bytes(&t, KEY, SEED, 2 * CHUNK).await;

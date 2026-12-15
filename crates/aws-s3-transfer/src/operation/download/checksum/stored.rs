@@ -18,6 +18,7 @@ use super::crc::CrcAlgorithm;
 use super::{ObjectChecksumMethod, ValidationPlan, WholeObjectPlan};
 use crate::error::{self, Error};
 use crate::model::{ChecksumAlgorithm, ChecksumType, ObjectMetadata};
+use crate::operation::checksum_members::ChecksumMembers;
 
 /// The discovery error for a malformed stored `algorithm` checksum value.
 fn malformed(algorithm: &ChecksumAlgorithm, problem: &str) -> Error {

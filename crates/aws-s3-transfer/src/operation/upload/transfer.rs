@@ -45,6 +45,7 @@ use tracing::Instrument;
 use crate::error::{Error, ErrorKind};
 use crate::io::part_reader::{Builder as PartReaderBuilder, PartReadStart};
 use crate::io::{InputStream, PartData, SizeHint};
+use crate::operation::checksum_members::ChecksumMembers;
 use crate::operation::upload::context::{
     apply_content_length, validate_append, validate_composite_expected_value_for_multipart,
     validate_content_md5_for_multipart, validate_distinct_part_numbers,
@@ -1632,6 +1633,7 @@ impl UploadTransfer {
         // terminal once the transfer is inactive.
         self.inner.ctx.finalize_terminal_metrics();
         let result = crate::sdk_v1::upload_output_from_put_object(&resp)
+            .set_checksum_algorithm(resp.stored_checksum().map(|(algorithm, _)| algorithm))
             .metrics(self.inner.ctx.metrics())
             .build()
             .expect("valid response");
@@ -2086,12 +2088,25 @@ fn append_target_from_head(
         }
     }
 
+    let checksum_algorithm = algorithm
+        .or_else(|| requested.cloned())
+        .unwrap_or_else(default_algorithm);
+    // The SDK calculates request checksums only for these algorithms.
+    use crate::model::ChecksumAlgorithm as A;
+    if !matches!(
+        checksum_algorithm,
+        A::Crc64Nvme | A::Crc32 | A::Crc32C | A::Sha1 | A::Sha256
+    ) {
+        return Err(crate::error::invalid_input(format!(
+            "append to an object with checksum algorithm {} is not supported",
+            checksum_algorithm.as_str()
+        )));
+    }
+
     Ok(AppendTarget {
         write_offset_bytes: size,
         e_tag: e_tag.map(str::to_owned),
-        checksum_algorithm: algorithm
-            .or_else(|| requested.cloned())
-            .unwrap_or_else(default_algorithm),
+        checksum_algorithm,
     })
 }
 
@@ -2941,6 +2956,36 @@ mod tests {
         assert_eq!(summary.request_total.requests, 1);
         assert_eq!(summary.requests.put_object.requests, 1);
         assert_eq!(summary.multipart, None);
+    }
+
+    /// A single-request upload reports the algorithm of the checksum the PutObject response
+    /// returned. PutObject has no algorithm member, so a regression leaves it unset.
+    #[cfg_attr(miri, ignore)]
+    #[tokio::test]
+    async fn put_object_output_reports_the_returned_checksum_algorithm() {
+        use aws_sdk_s3::operation::put_object::PutObjectOutput;
+        let put_object = mock!(aws_sdk_s3::Client::put_object).then_output(|| {
+            PutObjectOutput::builder()
+                .checksum_crc32_c("AAAAAA==")
+                .build()
+        });
+        let transfer = create_test_transfer(
+            mock_client!(aws_sdk_s3, RuleMode::MatchAny, &[put_object]),
+            vec![0u8; 1024],
+        );
+
+        let mut work = assert_ready(transfer.poll_work());
+        assert!(matches!(
+            transfer.execute(&mut work).await,
+            WorkOutcome::Success { .. }
+        ));
+        let Some(UploadResult::Completed(output)) = transfer.take_result() else {
+            panic!("upload did not complete");
+        };
+        assert_eq!(
+            output.checksum_algorithm(),
+            Some(&ChecksumAlgorithm::Crc32C)
+        );
     }
 
     #[cfg_attr(miri, ignore)]
@@ -4445,6 +4490,23 @@ mod tests {
         );
         let target = target_from(request, missing()).expect("target resolves");
         assert_eq!(target.checksum_algorithm, ChecksumAlgorithm::Crc32C);
+    }
+
+    /// An object stored with an algorithm the SDK cannot calculate fails with `InputInvalid`
+    /// before PutObject is sent. Without the check, an MD5 object would be sent a CRC32 checksum,
+    /// the SDK's alias for MD5, and SHA-512 or XXHASH would fail inside the SDK.
+    #[test]
+    fn append_target_rejects_an_object_algorithm_the_sdk_cannot_calculate() {
+        let heads = [
+            HeadObjectOutput::builder().checksum_sha512("AA=="),
+            HeadObjectOutput::builder().checksum_md5("AA=="),
+            HeadObjectOutput::builder().checksum_xxhash64("AA=="),
+        ];
+        for head in heads {
+            let head = head.content_length(5).e_tag("\"e1\"").build();
+            let error = target_from(append_request(), Ok(head)).expect_err("unsupported algorithm");
+            assert_eq!(error.kind(), &crate::error::ErrorKind::InputInvalid);
+        }
     }
 
     /// A request that expects an existing object, by a non-zero offset or an `If-Match`, fails

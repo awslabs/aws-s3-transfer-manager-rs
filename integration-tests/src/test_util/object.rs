@@ -546,7 +546,7 @@ pub(crate) async fn assert_nothing_stored(t: &TmTestClient, key: &str) {
 
 /// The base64 `alg` checksum of object `seed`'s bytes at `[offset, offset + len)`, computed in
 /// pieces so the bytes are never held at once. Panics for [`Alg::NoChecksum`].
-fn digest(alg: Alg, seed: u32, offset: u64, len: u64) -> String {
+pub(crate) fn digest(alg: Alg, seed: u32, offset: u64, len: u64) -> String {
     let mut hasher = alg.hasher().expect("an algorithm");
     let mut buf = vec![0; (1 << 20).min(len as usize)];
     let mut done = 0;

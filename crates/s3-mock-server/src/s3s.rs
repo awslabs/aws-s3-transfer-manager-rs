@@ -219,6 +219,13 @@ impl<S: StorageBackend + 'static> Inner<S> {
             }
             .into());
         }
+        // S3 returns the checksum of this request's data, not of the object, in the object's
+        // algorithm: the request's, or CRC64NVME for an append sent without a checksum.
+        let mut appended = crate::types::ObjectIntegrityChecks::new().with_checksum_algorithm(
+            checksum_algorithm.unwrap_or(aws_smithy_checksums::ChecksumAlgorithm::Crc64Nvme),
+        );
+        appended.update(&content);
+        let appended = appended.finalize();
 
         let append = crate::storage::AppendObjectRequest {
             bucket: request.bucket.clone(),
@@ -253,11 +260,11 @@ impl<S: StorageBackend + 'static> Inner<S> {
         let output = s3s::dto::PutObjectOutput {
             e_tag: opt_etag_from_quoted(stored.object_integrity.etag()),
             checksum_type: integrity_checksum_type(&stored.object_integrity),
-            checksum_crc32: stored.object_integrity.crc32,
-            checksum_crc32c: stored.object_integrity.crc32c,
-            checksum_sha1: stored.object_integrity.sha1,
-            checksum_sha256: stored.object_integrity.sha256,
-            checksum_crc64nvme: stored.object_integrity.crc64nvme,
+            checksum_crc32: appended.crc32,
+            checksum_crc32c: appended.crc32c,
+            checksum_sha1: appended.sha1,
+            checksum_sha256: appended.sha256,
+            checksum_crc64nvme: appended.crc64nvme,
             ..Default::default()
         };
         let mut response = S3Response::new(output);

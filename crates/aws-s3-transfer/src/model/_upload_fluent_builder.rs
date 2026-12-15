@@ -889,7 +889,7 @@ impl crate::operation::upload::builders::UploadFluentBuilder {
     ///
     /// Fails with `ErrorKind::InputInvalid` before any request is sent if the bucket is not an S3 Express One Zone directory bucket, or the body is a [`PartStream`](crate::io::PartStream) or has no upper size bound.
     ///
-    /// If any of `write_offset_bytes`, `if_match` and the checksum algorithm is unset, a HeadObject is sent first to read the object's current state, and a set one that does not match it fails with code `PreconditionFailed`.
+    /// If `write_offset_bytes`, `if_match` or `checksum_strategy` is unset, a HeadObject is sent first to read the object's current size, ETag and checksum algorithm. A value that is set and does not match the object fails with code `PreconditionFailed`; only the algorithm of `checksum_strategy` is compared. An object stored with an algorithm other than CRC64NVME, CRC32, CRC32C, SHA-1 or SHA-256 fails with `ErrorKind::InputInvalid` before PutObject is sent.
     pub fn append(mut self, input: bool) -> Self {
         self.inner = self.inner.append(input);
         self
@@ -898,7 +898,7 @@ impl crate::operation::upload::builders::UploadFluentBuilder {
     ///
     /// Fails with `ErrorKind::InputInvalid` before any request is sent if the bucket is not an S3 Express One Zone directory bucket, or the body is a [`PartStream`](crate::io::PartStream) or has no upper size bound.
     ///
-    /// If any of `write_offset_bytes`, `if_match` and the checksum algorithm is unset, a HeadObject is sent first to read the object's current state, and a set one that does not match it fails with code `PreconditionFailed`.
+    /// If `write_offset_bytes`, `if_match` or `checksum_strategy` is unset, a HeadObject is sent first to read the object's current size, ETag and checksum algorithm. A value that is set and does not match the object fails with code `PreconditionFailed`; only the algorithm of `checksum_strategy` is compared. An object stored with an algorithm other than CRC64NVME, CRC32, CRC32C, SHA-1 or SHA-256 fails with `ErrorKind::InputInvalid` before PutObject is sent.
     pub fn set_append(mut self, input: ::std::option::Option<bool>) -> Self {
         self.inner = self.inner.set_append(input);
         self
@@ -907,7 +907,7 @@ impl crate::operation::upload::builders::UploadFluentBuilder {
     ///
     /// Fails with `ErrorKind::InputInvalid` before any request is sent if the bucket is not an S3 Express One Zone directory bucket, or the body is a [`PartStream`](crate::io::PartStream) or has no upper size bound.
     ///
-    /// If any of `write_offset_bytes`, `if_match` and the checksum algorithm is unset, a HeadObject is sent first to read the object's current state, and a set one that does not match it fails with code `PreconditionFailed`.
+    /// If `write_offset_bytes`, `if_match` or `checksum_strategy` is unset, a HeadObject is sent first to read the object's current size, ETag and checksum algorithm. A value that is set and does not match the object fails with code `PreconditionFailed`; only the algorithm of `checksum_strategy` is compared. An object stored with an algorithm other than CRC64NVME, CRC32, CRC32C, SHA-1 or SHA-256 fails with `ErrorKind::InputInvalid` before PutObject is sent.
     pub fn get_append(&self) -> &::std::option::Option<bool> {
         self.inner.get_append()
     }

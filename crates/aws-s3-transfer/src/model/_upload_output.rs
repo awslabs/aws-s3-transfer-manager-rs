@@ -30,32 +30,40 @@ pub struct UploadOutput {
     /// <p>For multipart uploads, the completion response replaces the initiation value, including when absent.</p>
     pub bucket_key_enabled: ::std::option::Option<bool>,
     /// <p>The algorithm that was used to create a checksum of the object.</p>
-    /// <p>Not returned for single-request uploads.</p>
-    /// <p>For multipart uploads, retained from the initiation response after successful completion.</p>
-    /// <p>Reports the initiation response's algorithm; it does not enable additional checksum calculation.</p>
+    /// <p>For a single-request upload, the algorithm of the checksum member set in the PutObject response. For a multipart upload, the algorithm the CreateMultipartUpload response reports. Unset when the response reports none.</p>
     pub checksum_algorithm: ::std::option::Option<crate::model::ChecksumAlgorithm>,
     /// <p>The Base64 encoded, 32-bit <code>CRC32 checksum</code> of the object. This checksum is only present if the checksum was uploaded with the object. When you use an API operation on an object that was uploaded using multipart uploads, this value may not be a direct checksum value of the full object. Instead, it's a calculation based on the checksum values of each individual part. For more information about how checksums are calculated with multipart uploads, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html#large-object-checksums"> Checking object integrity</a> in the <i>Amazon S3 User Guide</i>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub checksum_crc32: ::std::option::Option<::std::string::String>,
     /// <p>The Base64 encoded, 32-bit <code>CRC32C</code> checksum of the object. This checksum is only present if the checksum was uploaded with the object. When you use an API operation on an object that was uploaded using multipart uploads, this value may not be a direct checksum value of the full object. Instead, it's a calculation based on the checksum values of each individual part. For more information about how checksums are calculated with multipart uploads, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html#large-object-checksums"> Checking object integrity</a> in the <i>Amazon S3 User Guide</i>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub checksum_crc32_c: ::std::option::Option<::std::string::String>,
     /// <p>The Base64 encoded, 64-bit <code>CRC64NVME</code> checksum of the object. This header is present if the object was uploaded with the <code>CRC64NVME</code> checksum algorithm, or if it was uploaded without a checksum (and Amazon S3 added the default checksum, <code>CRC64NVME</code>, to the uploaded object). For more information about how checksums are calculated with multipart uploads, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub checksum_crc64_nvme: ::std::option::Option<::std::string::String>,
     /// <p>The Base64 encoded, 128-bit <code>MD5</code> digest of the object. This header is present if the object was uploaded with the <code>MD5</code> checksum algorithm. For more information, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub checksum_md5: ::std::option::Option<::std::string::String>,
     /// <p>The Base64 encoded, 160-bit <code>SHA1</code> digest of the object. This checksum is only present if the checksum was uploaded with the object. When you use the API operation on an object that was uploaded using multipart uploads, this value may not be a direct checksum value of the full object. Instead, it's a calculation based on the checksum values of each individual part. For more information about how checksums are calculated with multipart uploads, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html#large-object-checksums"> Checking object integrity</a> in the <i>Amazon S3 User Guide</i>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub checksum_sha1: ::std::option::Option<::std::string::String>,
     /// <p>The Base64 encoded, 256-bit <code>SHA256</code> digest of the object. This checksum is only present if the checksum was uploaded with the object. When you use an API operation on an object that was uploaded using multipart uploads, this value may not be a direct checksum value of the full object. Instead, it's a calculation based on the checksum values of each individual part. For more information about how checksums are calculated with multipart uploads, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html#large-object-checksums"> Checking object integrity</a> in the <i>Amazon S3 User Guide</i>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub checksum_sha256: ::std::option::Option<::std::string::String>,
     /// <p>The Base64 encoded, 512-bit <code>SHA512</code> digest of the object. This header is present if the object was uploaded with the <code>SHA512</code> checksum algorithm. For more information, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub checksum_sha512: ::std::option::Option<::std::string::String>,
     /// <p>This header specifies the checksum type of the object, which determines how part-level checksums are combined to create an object-level checksum for multipart objects. For <code>PutObject</code> uploads, the checksum type is always <code>FULL_OBJECT</code>. You can use this header as a data integrity check to verify that the checksum type that is received is the same checksum that was specified. For more information, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity</a> in the <i>Amazon S3 User Guide</i>.</p>
     /// <p>For multipart uploads, the completion response replaces the initiation value, including when absent.</p>
     pub checksum_type: ::std::option::Option<crate::model::ChecksumType>,
     /// <p>The Base64 encoded, 128-bit <code>XXHASH128</code> checksum of the object. This header is present if the object was uploaded with the <code>XXHASH128</code> checksum algorithm. For more information, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub checksum_xxhash128: ::std::option::Option<::std::string::String>,
     /// <p>The Base64 encoded, 64-bit <code>XXHASH3</code> checksum of the object. This header is present if the object was uploaded with the <code>XXHASH3</code> checksum algorithm. For more information, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub checksum_xxhash3: ::std::option::Option<::std::string::String>,
     /// <p>The Base64 encoded, 64-bit <code>XXHASH64</code> checksum of the object. This header is present if the object was uploaded with the <code>XXHASH64</code> checksum algorithm. For more information, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub checksum_xxhash64: ::std::option::Option<::std::string::String>,
     /// <p>Entity tag for the uploaded object.</p>
     /// <p><b>General purpose buckets </b> - To ensure that data is not corrupted traversing the network, for objects where the ETag is the MD5 digest of the object, you can calculate the MD5 while putting an object to Amazon S3 and compare the returned ETag to the calculated MD5 value.</p>
@@ -99,7 +107,7 @@ pub struct UploadOutput {
     /// <p>This functionality is only supported for objects in the Amazon S3 Express One Zone storage class in directory buckets.</p>
     /// </note>
     /// <p>Only returned for single-request uploads.</p>
-    /// <p>This is append-only object size, not general transfer length. Transfer Manager does not initiate append uploads or populate this field from request length or transfer metrics.</p>
+    /// <p>The object's size after an append upload, as S3 reports it, not general transfer length. Transfer Manager does not populate this field from request length or transfer metrics.</p>
     pub size: ::std::option::Option<i64>,
     /// <p>ID for the initiated multipart upload.</p>
     /// <p>Not returned for single-request uploads.</p>
@@ -161,37 +169,42 @@ impl UploadOutput {
         self.bucket_key_enabled
     }
     /// <p>The algorithm that was used to create a checksum of the object.</p>
-    /// <p>Not returned for single-request uploads.</p>
-    /// <p>For multipart uploads, retained from the initiation response after successful completion.</p>
-    /// <p>Reports the initiation response's algorithm; it does not enable additional checksum calculation.</p>
+    /// <p>For a single-request upload, the algorithm of the checksum member set in the PutObject response. For a multipart upload, the algorithm the CreateMultipartUpload response reports. Unset when the response reports none.</p>
     pub fn checksum_algorithm(&self) -> ::std::option::Option<&crate::model::ChecksumAlgorithm> {
         self.checksum_algorithm.as_ref()
     }
     /// <p>The Base64 encoded, 32-bit <code>CRC32 checksum</code> of the object. This checksum is only present if the checksum was uploaded with the object. When you use an API operation on an object that was uploaded using multipart uploads, this value may not be a direct checksum value of the full object. Instead, it's a calculation based on the checksum values of each individual part. For more information about how checksums are calculated with multipart uploads, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html#large-object-checksums"> Checking object integrity</a> in the <i>Amazon S3 User Guide</i>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn checksum_crc32(&self) -> ::std::option::Option<&str> {
         self.checksum_crc32.as_deref()
     }
     /// <p>The Base64 encoded, 32-bit <code>CRC32C</code> checksum of the object. This checksum is only present if the checksum was uploaded with the object. When you use an API operation on an object that was uploaded using multipart uploads, this value may not be a direct checksum value of the full object. Instead, it's a calculation based on the checksum values of each individual part. For more information about how checksums are calculated with multipart uploads, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html#large-object-checksums"> Checking object integrity</a> in the <i>Amazon S3 User Guide</i>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn checksum_crc32_c(&self) -> ::std::option::Option<&str> {
         self.checksum_crc32_c.as_deref()
     }
     /// <p>The Base64 encoded, 64-bit <code>CRC64NVME</code> checksum of the object. This header is present if the object was uploaded with the <code>CRC64NVME</code> checksum algorithm, or if it was uploaded without a checksum (and Amazon S3 added the default checksum, <code>CRC64NVME</code>, to the uploaded object). For more information about how checksums are calculated with multipart uploads, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn checksum_crc64_nvme(&self) -> ::std::option::Option<&str> {
         self.checksum_crc64_nvme.as_deref()
     }
     /// <p>The Base64 encoded, 128-bit <code>MD5</code> digest of the object. This header is present if the object was uploaded with the <code>MD5</code> checksum algorithm. For more information, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn checksum_md5(&self) -> ::std::option::Option<&str> {
         self.checksum_md5.as_deref()
     }
     /// <p>The Base64 encoded, 160-bit <code>SHA1</code> digest of the object. This checksum is only present if the checksum was uploaded with the object. When you use the API operation on an object that was uploaded using multipart uploads, this value may not be a direct checksum value of the full object. Instead, it's a calculation based on the checksum values of each individual part. For more information about how checksums are calculated with multipart uploads, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html#large-object-checksums"> Checking object integrity</a> in the <i>Amazon S3 User Guide</i>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn checksum_sha1(&self) -> ::std::option::Option<&str> {
         self.checksum_sha1.as_deref()
     }
     /// <p>The Base64 encoded, 256-bit <code>SHA256</code> digest of the object. This checksum is only present if the checksum was uploaded with the object. When you use an API operation on an object that was uploaded using multipart uploads, this value may not be a direct checksum value of the full object. Instead, it's a calculation based on the checksum values of each individual part. For more information about how checksums are calculated with multipart uploads, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html#large-object-checksums"> Checking object integrity</a> in the <i>Amazon S3 User Guide</i>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn checksum_sha256(&self) -> ::std::option::Option<&str> {
         self.checksum_sha256.as_deref()
     }
     /// <p>The Base64 encoded, 512-bit <code>SHA512</code> digest of the object. This header is present if the object was uploaded with the <code>SHA512</code> checksum algorithm. For more information, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn checksum_sha512(&self) -> ::std::option::Option<&str> {
         self.checksum_sha512.as_deref()
     }
@@ -201,14 +214,17 @@ impl UploadOutput {
         self.checksum_type.as_ref()
     }
     /// <p>The Base64 encoded, 128-bit <code>XXHASH128</code> checksum of the object. This header is present if the object was uploaded with the <code>XXHASH128</code> checksum algorithm. For more information, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn checksum_xxhash128(&self) -> ::std::option::Option<&str> {
         self.checksum_xxhash128.as_deref()
     }
     /// <p>The Base64 encoded, 64-bit <code>XXHASH3</code> checksum of the object. This header is present if the object was uploaded with the <code>XXHASH3</code> checksum algorithm. For more information, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn checksum_xxhash3(&self) -> ::std::option::Option<&str> {
         self.checksum_xxhash3.as_deref()
     }
     /// <p>The Base64 encoded, 64-bit <code>XXHASH64</code> checksum of the object. This header is present if the object was uploaded with the <code>XXHASH64</code> checksum algorithm. For more information, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn checksum_xxhash64(&self) -> ::std::option::Option<&str> {
         self.checksum_xxhash64.as_deref()
     }
@@ -272,7 +288,7 @@ impl UploadOutput {
     /// <p>This functionality is only supported for objects in the Amazon S3 Express One Zone storage class in directory buckets.</p>
     /// </note>
     /// <p>Only returned for single-request uploads.</p>
-    /// <p>This is append-only object size, not general transfer length. Transfer Manager does not initiate append uploads or populate this field from request length or transfer metrics.</p>
+    /// <p>The object's size after an append upload, as S3 reports it, not general transfer length. Transfer Manager does not populate this field from request length or transfer metrics.</p>
     pub fn size(&self) -> ::std::option::Option<i64> {
         self.size
     }
@@ -520,17 +536,13 @@ impl UploadOutputBuilder {
         &self.bucket_key_enabled
     }
     /// <p>The algorithm that was used to create a checksum of the object.</p>
-    /// <p>Not returned for single-request uploads.</p>
-    /// <p>For multipart uploads, retained from the initiation response after successful completion.</p>
-    /// <p>Reports the initiation response's algorithm; it does not enable additional checksum calculation.</p>
+    /// <p>For a single-request upload, the algorithm of the checksum member set in the PutObject response. For a multipart upload, the algorithm the CreateMultipartUpload response reports. Unset when the response reports none.</p>
     pub fn checksum_algorithm(mut self, input: crate::model::ChecksumAlgorithm) -> Self {
         self.checksum_algorithm = ::std::option::Option::Some(input);
         self
     }
     /// <p>The algorithm that was used to create a checksum of the object.</p>
-    /// <p>Not returned for single-request uploads.</p>
-    /// <p>For multipart uploads, retained from the initiation response after successful completion.</p>
-    /// <p>Reports the initiation response's algorithm; it does not enable additional checksum calculation.</p>
+    /// <p>For a single-request upload, the algorithm of the checksum member set in the PutObject response. For a multipart upload, the algorithm the CreateMultipartUpload response reports. Unset when the response reports none.</p>
     pub fn set_checksum_algorithm(
         mut self,
         input: ::std::option::Option<crate::model::ChecksumAlgorithm>,
@@ -539,15 +551,14 @@ impl UploadOutputBuilder {
         self
     }
     /// <p>The algorithm that was used to create a checksum of the object.</p>
-    /// <p>Not returned for single-request uploads.</p>
-    /// <p>For multipart uploads, retained from the initiation response after successful completion.</p>
-    /// <p>Reports the initiation response's algorithm; it does not enable additional checksum calculation.</p>
+    /// <p>For a single-request upload, the algorithm of the checksum member set in the PutObject response. For a multipart upload, the algorithm the CreateMultipartUpload response reports. Unset when the response reports none.</p>
     pub fn get_checksum_algorithm(
         &self,
     ) -> &::std::option::Option<crate::model::ChecksumAlgorithm> {
         &self.checksum_algorithm
     }
     /// <p>The Base64 encoded, 32-bit <code>CRC32 checksum</code> of the object. This checksum is only present if the checksum was uploaded with the object. When you use an API operation on an object that was uploaded using multipart uploads, this value may not be a direct checksum value of the full object. Instead, it's a calculation based on the checksum values of each individual part. For more information about how checksums are calculated with multipart uploads, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html#large-object-checksums"> Checking object integrity</a> in the <i>Amazon S3 User Guide</i>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn checksum_crc32(
         mut self,
         input: impl ::std::convert::Into<::std::string::String>,
@@ -556,6 +567,7 @@ impl UploadOutputBuilder {
         self
     }
     /// <p>The Base64 encoded, 32-bit <code>CRC32 checksum</code> of the object. This checksum is only present if the checksum was uploaded with the object. When you use an API operation on an object that was uploaded using multipart uploads, this value may not be a direct checksum value of the full object. Instead, it's a calculation based on the checksum values of each individual part. For more information about how checksums are calculated with multipart uploads, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html#large-object-checksums"> Checking object integrity</a> in the <i>Amazon S3 User Guide</i>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn set_checksum_crc32(
         mut self,
         input: ::std::option::Option<::std::string::String>,
@@ -564,10 +576,12 @@ impl UploadOutputBuilder {
         self
     }
     /// <p>The Base64 encoded, 32-bit <code>CRC32 checksum</code> of the object. This checksum is only present if the checksum was uploaded with the object. When you use an API operation on an object that was uploaded using multipart uploads, this value may not be a direct checksum value of the full object. Instead, it's a calculation based on the checksum values of each individual part. For more information about how checksums are calculated with multipart uploads, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html#large-object-checksums"> Checking object integrity</a> in the <i>Amazon S3 User Guide</i>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn get_checksum_crc32(&self) -> &::std::option::Option<::std::string::String> {
         &self.checksum_crc32
     }
     /// <p>The Base64 encoded, 32-bit <code>CRC32C</code> checksum of the object. This checksum is only present if the checksum was uploaded with the object. When you use an API operation on an object that was uploaded using multipart uploads, this value may not be a direct checksum value of the full object. Instead, it's a calculation based on the checksum values of each individual part. For more information about how checksums are calculated with multipart uploads, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html#large-object-checksums"> Checking object integrity</a> in the <i>Amazon S3 User Guide</i>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn checksum_crc32_c(
         mut self,
         input: impl ::std::convert::Into<::std::string::String>,
@@ -576,6 +590,7 @@ impl UploadOutputBuilder {
         self
     }
     /// <p>The Base64 encoded, 32-bit <code>CRC32C</code> checksum of the object. This checksum is only present if the checksum was uploaded with the object. When you use an API operation on an object that was uploaded using multipart uploads, this value may not be a direct checksum value of the full object. Instead, it's a calculation based on the checksum values of each individual part. For more information about how checksums are calculated with multipart uploads, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html#large-object-checksums"> Checking object integrity</a> in the <i>Amazon S3 User Guide</i>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn set_checksum_crc32_c(
         mut self,
         input: ::std::option::Option<::std::string::String>,
@@ -584,10 +599,12 @@ impl UploadOutputBuilder {
         self
     }
     /// <p>The Base64 encoded, 32-bit <code>CRC32C</code> checksum of the object. This checksum is only present if the checksum was uploaded with the object. When you use an API operation on an object that was uploaded using multipart uploads, this value may not be a direct checksum value of the full object. Instead, it's a calculation based on the checksum values of each individual part. For more information about how checksums are calculated with multipart uploads, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html#large-object-checksums"> Checking object integrity</a> in the <i>Amazon S3 User Guide</i>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn get_checksum_crc32_c(&self) -> &::std::option::Option<::std::string::String> {
         &self.checksum_crc32_c
     }
     /// <p>The Base64 encoded, 64-bit <code>CRC64NVME</code> checksum of the object. This header is present if the object was uploaded with the <code>CRC64NVME</code> checksum algorithm, or if it was uploaded without a checksum (and Amazon S3 added the default checksum, <code>CRC64NVME</code>, to the uploaded object). For more information about how checksums are calculated with multipart uploads, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn checksum_crc64_nvme(
         mut self,
         input: impl ::std::convert::Into<::std::string::String>,
@@ -596,6 +613,7 @@ impl UploadOutputBuilder {
         self
     }
     /// <p>The Base64 encoded, 64-bit <code>CRC64NVME</code> checksum of the object. This header is present if the object was uploaded with the <code>CRC64NVME</code> checksum algorithm, or if it was uploaded without a checksum (and Amazon S3 added the default checksum, <code>CRC64NVME</code>, to the uploaded object). For more information about how checksums are calculated with multipart uploads, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn set_checksum_crc64_nvme(
         mut self,
         input: ::std::option::Option<::std::string::String>,
@@ -604,24 +622,29 @@ impl UploadOutputBuilder {
         self
     }
     /// <p>The Base64 encoded, 64-bit <code>CRC64NVME</code> checksum of the object. This header is present if the object was uploaded with the <code>CRC64NVME</code> checksum algorithm, or if it was uploaded without a checksum (and Amazon S3 added the default checksum, <code>CRC64NVME</code>, to the uploaded object). For more information about how checksums are calculated with multipart uploads, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn get_checksum_crc64_nvme(&self) -> &::std::option::Option<::std::string::String> {
         &self.checksum_crc64_nvme
     }
     /// <p>The Base64 encoded, 128-bit <code>MD5</code> digest of the object. This header is present if the object was uploaded with the <code>MD5</code> checksum algorithm. For more information, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn checksum_md5(mut self, input: impl ::std::convert::Into<::std::string::String>) -> Self {
         self.checksum_md5 = ::std::option::Option::Some(input.into());
         self
     }
     /// <p>The Base64 encoded, 128-bit <code>MD5</code> digest of the object. This header is present if the object was uploaded with the <code>MD5</code> checksum algorithm. For more information, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn set_checksum_md5(mut self, input: ::std::option::Option<::std::string::String>) -> Self {
         self.checksum_md5 = input;
         self
     }
     /// <p>The Base64 encoded, 128-bit <code>MD5</code> digest of the object. This header is present if the object was uploaded with the <code>MD5</code> checksum algorithm. For more information, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn get_checksum_md5(&self) -> &::std::option::Option<::std::string::String> {
         &self.checksum_md5
     }
     /// <p>The Base64 encoded, 160-bit <code>SHA1</code> digest of the object. This checksum is only present if the checksum was uploaded with the object. When you use the API operation on an object that was uploaded using multipart uploads, this value may not be a direct checksum value of the full object. Instead, it's a calculation based on the checksum values of each individual part. For more information about how checksums are calculated with multipart uploads, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html#large-object-checksums"> Checking object integrity</a> in the <i>Amazon S3 User Guide</i>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn checksum_sha1(
         mut self,
         input: impl ::std::convert::Into<::std::string::String>,
@@ -630,6 +653,7 @@ impl UploadOutputBuilder {
         self
     }
     /// <p>The Base64 encoded, 160-bit <code>SHA1</code> digest of the object. This checksum is only present if the checksum was uploaded with the object. When you use the API operation on an object that was uploaded using multipart uploads, this value may not be a direct checksum value of the full object. Instead, it's a calculation based on the checksum values of each individual part. For more information about how checksums are calculated with multipart uploads, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html#large-object-checksums"> Checking object integrity</a> in the <i>Amazon S3 User Guide</i>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn set_checksum_sha1(
         mut self,
         input: ::std::option::Option<::std::string::String>,
@@ -638,10 +662,12 @@ impl UploadOutputBuilder {
         self
     }
     /// <p>The Base64 encoded, 160-bit <code>SHA1</code> digest of the object. This checksum is only present if the checksum was uploaded with the object. When you use the API operation on an object that was uploaded using multipart uploads, this value may not be a direct checksum value of the full object. Instead, it's a calculation based on the checksum values of each individual part. For more information about how checksums are calculated with multipart uploads, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html#large-object-checksums"> Checking object integrity</a> in the <i>Amazon S3 User Guide</i>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn get_checksum_sha1(&self) -> &::std::option::Option<::std::string::String> {
         &self.checksum_sha1
     }
     /// <p>The Base64 encoded, 256-bit <code>SHA256</code> digest of the object. This checksum is only present if the checksum was uploaded with the object. When you use an API operation on an object that was uploaded using multipart uploads, this value may not be a direct checksum value of the full object. Instead, it's a calculation based on the checksum values of each individual part. For more information about how checksums are calculated with multipart uploads, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html#large-object-checksums"> Checking object integrity</a> in the <i>Amazon S3 User Guide</i>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn checksum_sha256(
         mut self,
         input: impl ::std::convert::Into<::std::string::String>,
@@ -650,6 +676,7 @@ impl UploadOutputBuilder {
         self
     }
     /// <p>The Base64 encoded, 256-bit <code>SHA256</code> digest of the object. This checksum is only present if the checksum was uploaded with the object. When you use an API operation on an object that was uploaded using multipart uploads, this value may not be a direct checksum value of the full object. Instead, it's a calculation based on the checksum values of each individual part. For more information about how checksums are calculated with multipart uploads, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html#large-object-checksums"> Checking object integrity</a> in the <i>Amazon S3 User Guide</i>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn set_checksum_sha256(
         mut self,
         input: ::std::option::Option<::std::string::String>,
@@ -658,10 +685,12 @@ impl UploadOutputBuilder {
         self
     }
     /// <p>The Base64 encoded, 256-bit <code>SHA256</code> digest of the object. This checksum is only present if the checksum was uploaded with the object. When you use an API operation on an object that was uploaded using multipart uploads, this value may not be a direct checksum value of the full object. Instead, it's a calculation based on the checksum values of each individual part. For more information about how checksums are calculated with multipart uploads, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html#large-object-checksums"> Checking object integrity</a> in the <i>Amazon S3 User Guide</i>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn get_checksum_sha256(&self) -> &::std::option::Option<::std::string::String> {
         &self.checksum_sha256
     }
     /// <p>The Base64 encoded, 512-bit <code>SHA512</code> digest of the object. This header is present if the object was uploaded with the <code>SHA512</code> checksum algorithm. For more information, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn checksum_sha512(
         mut self,
         input: impl ::std::convert::Into<::std::string::String>,
@@ -670,6 +699,7 @@ impl UploadOutputBuilder {
         self
     }
     /// <p>The Base64 encoded, 512-bit <code>SHA512</code> digest of the object. This header is present if the object was uploaded with the <code>SHA512</code> checksum algorithm. For more information, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn set_checksum_sha512(
         mut self,
         input: ::std::option::Option<::std::string::String>,
@@ -678,6 +708,7 @@ impl UploadOutputBuilder {
         self
     }
     /// <p>The Base64 encoded, 512-bit <code>SHA512</code> digest of the object. This header is present if the object was uploaded with the <code>SHA512</code> checksum algorithm. For more information, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn get_checksum_sha512(&self) -> &::std::option::Option<::std::string::String> {
         &self.checksum_sha512
     }
@@ -702,6 +733,7 @@ impl UploadOutputBuilder {
         &self.checksum_type
     }
     /// <p>The Base64 encoded, 128-bit <code>XXHASH128</code> checksum of the object. This header is present if the object was uploaded with the <code>XXHASH128</code> checksum algorithm. For more information, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn checksum_xxhash128(
         mut self,
         input: impl ::std::convert::Into<::std::string::String>,
@@ -710,6 +742,7 @@ impl UploadOutputBuilder {
         self
     }
     /// <p>The Base64 encoded, 128-bit <code>XXHASH128</code> checksum of the object. This header is present if the object was uploaded with the <code>XXHASH128</code> checksum algorithm. For more information, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn set_checksum_xxhash128(
         mut self,
         input: ::std::option::Option<::std::string::String>,
@@ -718,10 +751,12 @@ impl UploadOutputBuilder {
         self
     }
     /// <p>The Base64 encoded, 128-bit <code>XXHASH128</code> checksum of the object. This header is present if the object was uploaded with the <code>XXHASH128</code> checksum algorithm. For more information, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn get_checksum_xxhash128(&self) -> &::std::option::Option<::std::string::String> {
         &self.checksum_xxhash128
     }
     /// <p>The Base64 encoded, 64-bit <code>XXHASH3</code> checksum of the object. This header is present if the object was uploaded with the <code>XXHASH3</code> checksum algorithm. For more information, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn checksum_xxhash3(
         mut self,
         input: impl ::std::convert::Into<::std::string::String>,
@@ -730,6 +765,7 @@ impl UploadOutputBuilder {
         self
     }
     /// <p>The Base64 encoded, 64-bit <code>XXHASH3</code> checksum of the object. This header is present if the object was uploaded with the <code>XXHASH3</code> checksum algorithm. For more information, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn set_checksum_xxhash3(
         mut self,
         input: ::std::option::Option<::std::string::String>,
@@ -738,10 +774,12 @@ impl UploadOutputBuilder {
         self
     }
     /// <p>The Base64 encoded, 64-bit <code>XXHASH3</code> checksum of the object. This header is present if the object was uploaded with the <code>XXHASH3</code> checksum algorithm. For more information, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn get_checksum_xxhash3(&self) -> &::std::option::Option<::std::string::String> {
         &self.checksum_xxhash3
     }
     /// <p>The Base64 encoded, 64-bit <code>XXHASH64</code> checksum of the object. This header is present if the object was uploaded with the <code>XXHASH64</code> checksum algorithm. For more information, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn checksum_xxhash64(
         mut self,
         input: impl ::std::convert::Into<::std::string::String>,
@@ -750,6 +788,7 @@ impl UploadOutputBuilder {
         self
     }
     /// <p>The Base64 encoded, 64-bit <code>XXHASH64</code> checksum of the object. This header is present if the object was uploaded with the <code>XXHASH64</code> checksum algorithm. For more information, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn set_checksum_xxhash64(
         mut self,
         input: ::std::option::Option<::std::string::String>,
@@ -758,6 +797,7 @@ impl UploadOutputBuilder {
         self
     }
     /// <p>The Base64 encoded, 64-bit <code>XXHASH64</code> checksum of the object. This header is present if the object was uploaded with the <code>XXHASH64</code> checksum algorithm. For more information, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html">Checking object integrity in the Amazon S3 User Guide</a>.</p>
+    /// <p>For an append upload, the checksum of the appended data only, not of the object.</p>
     pub fn get_checksum_xxhash64(&self) -> &::std::option::Option<::std::string::String> {
         &self.checksum_xxhash64
     }
@@ -963,7 +1003,7 @@ impl UploadOutputBuilder {
     /// <p>This functionality is only supported for objects in the Amazon S3 Express One Zone storage class in directory buckets.</p>
     /// </note>
     /// <p>Only returned for single-request uploads.</p>
-    /// <p>This is append-only object size, not general transfer length. Transfer Manager does not initiate append uploads or populate this field from request length or transfer metrics.</p>
+    /// <p>The object's size after an append upload, as S3 reports it, not general transfer length. Transfer Manager does not populate this field from request length or transfer metrics.</p>
     pub fn size(mut self, input: i64) -> Self {
         self.size = ::std::option::Option::Some(input);
         self
@@ -972,7 +1012,7 @@ impl UploadOutputBuilder {
     /// <p>This functionality is only supported for objects in the Amazon S3 Express One Zone storage class in directory buckets.</p>
     /// </note>
     /// <p>Only returned for single-request uploads.</p>
-    /// <p>This is append-only object size, not general transfer length. Transfer Manager does not initiate append uploads or populate this field from request length or transfer metrics.</p>
+    /// <p>The object's size after an append upload, as S3 reports it, not general transfer length. Transfer Manager does not populate this field from request length or transfer metrics.</p>
     pub fn set_size(mut self, input: ::std::option::Option<i64>) -> Self {
         self.size = input;
         self
@@ -981,7 +1021,7 @@ impl UploadOutputBuilder {
     /// <p>This functionality is only supported for objects in the Amazon S3 Express One Zone storage class in directory buckets.</p>
     /// </note>
     /// <p>Only returned for single-request uploads.</p>
-    /// <p>This is append-only object size, not general transfer length. Transfer Manager does not initiate append uploads or populate this field from request length or transfer metrics.</p>
+    /// <p>The object's size after an append upload, as S3 reports it, not general transfer length. Transfer Manager does not populate this field from request length or transfer metrics.</p>
     pub fn get_size(&self) -> &::std::option::Option<i64> {
         &self.size
     }
