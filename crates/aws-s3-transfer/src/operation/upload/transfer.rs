@@ -1651,33 +1651,21 @@ impl UploadTransfer {
     /// A missing object is created at offset 0 with no `If-Match`.
     async fn execute_head_object(&self) -> WorkOutcome {
         let request = &self.inner.request;
-        let mut req_metrics = self
+        let req_metrics = self
             .inner
             .observability
             .start_request(&self.inner.ctx, UploadRequestKind::HeadObject);
-        let result = crate::retry::retry(
-            req_metrics.metrics_mut(),
-            crate::retry::classify_discovery_retry,
-            |_hedge| {
-                let req = copy_fields_to_head_object_request(
-                    request,
-                    self.inner.ctx.s3_client().head_object(),
-                )
+        let result =
+            copy_fields_to_head_object_request(request, self.inner.ctx.s3_client().head_object())
                 .customize()
-                .config_override(self.inner.ctx.bucket_partition_override(request.bucket()));
-                async move {
-                    req.send().await.map_err(|e| {
-                        crate::retry::GuardError::Inner(crate::error::head_object_error(e))
-                    })
-                }
-            },
-        )
-        .instrument(tracing::trace_span!(
-            target: crate::telemetry::TARGET_TRANSFER_UPLOAD,
-            "head-object",
-            tid = %self.inner.ctx.id
-        ))
-        .await;
+                .config_override(self.inner.ctx.bucket_partition_override(request.bucket()))
+                .send()
+                .instrument(tracing::trace_span!(
+                    target: crate::telemetry::TARGET_TRANSFER_UPLOAD,
+                    "send-head-object",
+                ))
+                .await
+                .map_err(crate::error::head_object_error);
         let _ = req_metrics.finish();
 
         let target = match append_target_from_head(request, result) {
