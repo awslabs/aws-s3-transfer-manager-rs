@@ -31,7 +31,7 @@ use crate::types::TransferStatus;
 /// retains only its current state-machine state for diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UploadExecutionState {
-    /// The state machine has not selected PutObject or multipart upload.
+    /// No request is in flight, and neither PutObject nor CreateMultipartUpload is scheduled.
     PendingInitialization,
     /// CreateMultipartUpload is in flight.
     CreateMultipartUploadInFlight,

@@ -787,7 +787,7 @@ fn head_status_code(status: u16) -> Option<&'static str> {
 /// the transfer requires, into an [`ErrorKind::ServiceError`].
 ///
 /// The error carries the same service metadata as one converted from a failed request:
-/// `operation`, `message`, and the request ids read from `output`. `code` is `None` because S3
+/// `operation`, `message`, and the request ids read from `output`, with no code because S3
 /// reported no error. `message` is also the error's source, so it appears in the error chain.
 pub(crate) fn invalid_service_response<O>(
     operation: &'static str,
@@ -801,16 +801,22 @@ where
         operation,
         output.request_id(),
         output.extended_request_id(),
+        None,
         message,
     )
 }
 
 /// [`invalid_service_response`] for a response already converted to transfer manager
 /// metadata, which carries the request ids but not the SDK's request id traits.
+///
+/// `code` names the condition the response shows does not hold, such as
+/// `PreconditionFailed` for a value the request set that differs from the object, or is
+/// `None` when no code describes it.
 pub(crate) fn invalid_service_response_ids(
     operation: &'static str,
     request_id: Option<&str>,
     extended_request_id: Option<&str>,
+    code: Option<&str>,
     message: impl Into<String>,
 ) -> Error {
     let message = message.into();
@@ -820,7 +826,7 @@ pub(crate) fn invalid_service_response_ids(
         extra: Some(Box::new(ErrorExtra {
             service: Some(ServiceMetadata {
                 operation,
-                code: None,
+                code: code.map(str::to_owned),
                 message: Some(message),
                 request_id: request_id.map(str::to_owned),
                 extended_request_id: extended_request_id.map(str::to_owned),
@@ -828,24 +834,6 @@ pub(crate) fn invalid_service_response_ids(
             ..Default::default()
         })),
     }
-}
-
-/// [`invalid_service_response_ids`] with code `PreconditionFailed`, for a condition the
-/// request set that the response shows does not hold.
-pub(crate) fn precondition_failed_ids(
-    operation: &'static str,
-    request_id: Option<&str>,
-    message: impl Into<String>,
-) -> Error {
-    let mut error = invalid_service_response_ids(operation, request_id, None, message);
-    if let Some(service) = error
-        .extra
-        .as_mut()
-        .and_then(|extra| extra.service.as_mut())
-    {
-        service.code = Some("PreconditionFailed".to_owned());
-    }
-    error
 }
 
 macro_rules! sdk_operation_error {

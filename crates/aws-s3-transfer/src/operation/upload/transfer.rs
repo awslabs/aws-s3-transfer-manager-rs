@@ -45,7 +45,6 @@ use tracing::Instrument;
 use crate::error::{Error, ErrorKind};
 use crate::io::part_reader::{Builder as PartReaderBuilder, PartReadStart};
 use crate::io::{InputStream, PartData, SizeHint};
-use crate::model::ChecksumAlgorithm;
 use crate::operation::upload::context::{
     apply_content_length, validate_append, validate_composite_expected_value_for_multipart,
     validate_content_md5_for_multipart, validate_distinct_part_numbers,
@@ -205,6 +204,8 @@ struct UploadTransferInner {
     observability: UploadObservability,
     /// The original request (body taken for processing)
     request: Arc<UploadInput>,
+    /// Whether the upload is sent as a multipart upload.
+    multipart: bool,
     /// Append only: whether HeadObject is sent before PutObject to read the target values the
     /// request left unset. Always false when the upload is not an append.
     head_object_first: bool,
@@ -225,14 +226,6 @@ struct UploadTransferInner {
     abort_parts_token: CancellationToken,
     /// Work items emitted and not yet dropped (see `InFlight`).
     in_flight: AtomicUsize,
-}
-
-impl UploadTransferInner {
-    /// Whether the upload is an append: one PutObject with `x-amz-write-offset-bytes`, never a
-    /// multipart upload.
-    fn is_append(&self) -> bool {
-        self.request.append() == Some(true)
-    }
 }
 
 /// What S3 reported for an upload.
@@ -273,13 +266,13 @@ impl UploadTransfer {
         let head_object_first =
             validate_append(&request, size_hint, stream.is_mpu_only(), bucket_type)
                 .map_err(crate::error::invalid_input)?;
-        if request.append() != Some(true)
+        let multipart = !request.append()
             && uses_multipart(
                 size_hint,
                 stream.is_mpu_only(),
                 ctx.handle.mpu_threshold_bytes(),
-            )
-        {
+            );
+        if multipart {
             validate_content_md5_for_multipart(&request).map_err(crate::error::invalid_input)?;
             validate_composite_expected_value_for_multipart(&request)
                 .map_err(crate::error::invalid_input)?;
@@ -310,6 +303,7 @@ impl UploadTransfer {
             }),
             observability,
             request: Arc::new(request),
+            multipart,
             head_object_first,
             bucket_type,
             result: Mutex::new(None),
@@ -651,8 +645,8 @@ impl UploadTransfer {
             match &mut *state {
                 UploadState::PendingInit {
                     init_in_flight,
-                    size_hint,
                     stream,
+                    ..
                 } => {
                     if *init_in_flight {
                         self.inner
@@ -673,13 +667,7 @@ impl UploadTransfer {
                         });
                     }
 
-                    let use_mpu = !self.inner.is_append()
-                        && uses_multipart(
-                            *size_hint,
-                            stream.as_ref().is_some_and(|stream| stream.is_mpu_only()),
-                            self.inner.ctx.handle.mpu_threshold_bytes(),
-                        );
-                    return if use_mpu {
+                    return if self.inner.multipart {
                         *init_in_flight = true;
                         self.inner.observability.select_mode(UploadMode::Multipart);
                         self.inner.observability.observe_event(
@@ -2035,8 +2023,11 @@ fn snapshot_state(state: &UploadState) -> UploadStateSnapshot {
         UploadState::PutObjectInFlight => {
             UploadStateSnapshot::inactive(UploadExecutionState::PutObjectInFlight)
         }
-        UploadState::HeadObjectInFlight { .. } | UploadState::AppendTargetResolved { .. } => {
+        UploadState::HeadObjectInFlight { .. } => {
             UploadStateSnapshot::inactive(UploadExecutionState::HeadObjectInFlight)
+        }
+        UploadState::AppendTargetResolved { .. } => {
+            UploadStateSnapshot::inactive(UploadExecutionState::PendingInitialization)
         }
         UploadState::Aborting { .. } => {
             UploadStateSnapshot::inactive(UploadExecutionState::Aborting)
@@ -2057,29 +2048,30 @@ fn append_target_from_head(
     result: Result<aws_sdk_s3::operation::head_object::HeadObjectOutput, Error>,
 ) -> Result<AppendTarget, Error> {
     let head = match result {
-        Ok(head) => Some(head),
+        Ok(head) => Some(crate::sdk_v1::object_metadata_from_head_object(&head)),
         Err(error) if error.code() == Some("NotFound") => None,
         Err(error) => return Err(error),
     };
-    let request_id = head
-        .as_ref()
-        .and_then(aws_types::request_id::RequestId::request_id);
-    let mismatch = |field: &str, set: String, found: String| {
-        Err(crate::error::precondition_failed_ids(
+    let ids = |code, message: String| {
+        crate::error::invalid_service_response_ids(
             "HeadObject",
-            request_id,
+            head.as_ref().and_then(|head| head.request_id()),
+            head.as_ref().and_then(|head| head.extended_request_id()),
+            code,
+            message,
+        )
+    };
+    let mismatch = |field: &str, set: String, found: String| {
+        Err(ids(
+            Some("PreconditionFailed"),
             format!("append {field} {set} does not match the object's {found}"),
         ))
     };
 
     let size = match &head {
-        Some(head) => head.content_length().ok_or_else(|| {
-            crate::error::invalid_service_response(
-                "HeadObject",
-                head,
-                "HeadObject response has no Content-Length",
-            )
-        })?,
+        Some(head) => head
+            .content_length()
+            .ok_or_else(|| ids(None, "HeadObject response has no Content-Length".to_owned()))?,
         None => 0,
     };
     if let Some(offset) = request.write_offset_bytes() {
@@ -2109,19 +2101,10 @@ fn append_target_from_head(
             .unwrap_or_else(|| ChecksumStrategy::default().algorithm().clone()),
         Some(head) => {
             // The algorithm of the checksum S3 stored, or CRC64NVME when it reports none.
-            let object = if head.checksum_crc32().is_some() {
-                ChecksumAlgorithm::Crc32
-            } else if head.checksum_crc32_c().is_some() {
-                ChecksumAlgorithm::Crc32C
-            } else if head.checksum_crc64_nvme().is_some() {
-                ChecksumAlgorithm::Crc64Nvme
-            } else if head.checksum_sha1().is_some() {
-                ChecksumAlgorithm::Sha1
-            } else if head.checksum_sha256().is_some() {
-                ChecksumAlgorithm::Sha256
-            } else {
-                ChecksumStrategy::default().algorithm().clone()
-            };
+            let object = head.stored_checksum().map_or_else(
+                || ChecksumStrategy::default().algorithm().clone(),
+                |(algorithm, _)| algorithm,
+            );
             if let Some(requested) = requested {
                 if *requested != object {
                     return mismatch(
@@ -2287,6 +2270,7 @@ impl Transfer for UploadTransfer {
 mod tests {
     use super::*;
     use crate::io::InputStream;
+    use crate::model::ChecksumAlgorithm;
     use crate::scheduler::test_util::{assert_done, assert_pending, assert_ready};
     use aws_sdk_s3::operation::abort_multipart_upload::AbortMultipartUploadOutput;
     use aws_sdk_s3::operation::complete_multipart_upload::CompleteMultipartUploadOutput;

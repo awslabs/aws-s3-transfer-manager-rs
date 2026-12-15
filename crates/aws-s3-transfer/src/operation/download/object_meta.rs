@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use crate::model::ObjectMetadata;
+use crate::model::{ChecksumAlgorithm, ObjectMetadata};
 use std::ops::RangeInclusive;
 
 impl ObjectMetadata {
@@ -60,6 +60,28 @@ impl ObjectMetadata {
                 .and_then(|length| length.checked_sub(1))
                 .map(|end| 0..=end),
         }
+    }
+
+    /// Returns the first stored checksum header present and its algorithm.
+    ///
+    /// Headers are checked in SDK validation priority order (CRC64NVME, CRC32C, CRC32, SHA-1,
+    /// SHA-256), then SHA-512, MD5, XXHASH64, XXHASH3 and XXHASH128. The value is not decoded or
+    /// validated.
+    pub(crate) fn stored_checksum(&self) -> Option<(ChecksumAlgorithm, &str)> {
+        [
+            (ChecksumAlgorithm::Crc64Nvme, &self.checksum_crc64_nvme),
+            (ChecksumAlgorithm::Crc32C, &self.checksum_crc32_c),
+            (ChecksumAlgorithm::Crc32, &self.checksum_crc32),
+            (ChecksumAlgorithm::Sha1, &self.checksum_sha1),
+            (ChecksumAlgorithm::Sha256, &self.checksum_sha256),
+            (ChecksumAlgorithm::Sha512, &self.checksum_sha512),
+            (ChecksumAlgorithm::Md5, &self.checksum_md5),
+            (ChecksumAlgorithm::Xxhash64, &self.checksum_xxhash64),
+            (ChecksumAlgorithm::Xxhash3, &self.checksum_xxhash3),
+            (ChecksumAlgorithm::Xxhash128, &self.checksum_xxhash128),
+        ]
+        .into_iter()
+        .find_map(|(algorithm, value)| value.as_deref().map(|value| (algorithm, value)))
     }
 }
 

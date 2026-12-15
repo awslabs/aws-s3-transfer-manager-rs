@@ -449,6 +449,7 @@ fn unusable_response(
         operation,
         meta.request_id(),
         meta.extended_request_id(),
+        None,
         message,
     )
 }

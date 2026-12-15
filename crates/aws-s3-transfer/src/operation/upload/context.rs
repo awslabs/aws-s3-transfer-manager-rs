@@ -435,7 +435,7 @@ pub(crate) fn validate_append(
     mpu_only: bool,
     bucket_type: BucketType,
 ) -> Result<bool, AppendViolation> {
-    if upload_input.append != Some(true) {
+    if !upload_input.append {
         return match upload_input.write_offset_bytes {
             Some(_) => Err(AppendViolation::OffsetWithoutAppend),
             None => Ok(false),
