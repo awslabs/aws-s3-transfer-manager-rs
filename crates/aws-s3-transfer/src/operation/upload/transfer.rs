@@ -1438,6 +1438,9 @@ impl UploadTransfer {
             .expect("content length must be known for PutObject");
 
         let is_file_backed = stream.is_file_backed();
+        // Kept for the error when the file changes during the request.
+        let source_path = stream.file_path().map(std::path::Path::to_path_buf);
+        let source_path = source_path.as_deref();
         let direct_io = self.inner.ctx.handle.runtime.components().direct_body_io();
 
         // Hand the request body off to the SDK as a retryable `SdkBody`:
@@ -1498,7 +1501,12 @@ impl UploadTransfer {
                         "send-put-object",
                     ))
                     .await
-                    .map_err(|e| crate::retry::GuardError::Inner(crate::error::put_object_error(e)))
+                    .map_err(|e| {
+                        crate::retry::GuardError::Inner(crate::error::put_object_error(
+                            e,
+                            source_path,
+                        ))
+                    })
             }
         })
         .instrument(tracing::trace_span!(

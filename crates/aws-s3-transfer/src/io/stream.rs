@@ -81,11 +81,13 @@ impl InputStream {
     /// A multipart upload reads each part from the file once, and every attempt of that part sends
     /// the same bytes.
     ///
-    /// The upload records the file's size and modification time when it opens the file, and fails
-    /// if either has changed after it reads each part. When the length was taken from the file's
-    /// size, the upload also fails if the file it opens no longer has the size and modification
-    /// time read when this stream was built. This includes a file that grew, such as a log that is
-    /// still being written. Renaming or replacing the path does not fail the upload, which keeps
+    /// The upload records the file's size and modification time when it opens the file. It fails if
+    /// either has changed after it reads each part of a multipart upload, or before a
+    /// single-request upload sends its last bytes, on every attempt. This includes a file that
+    /// grew, such as a log that is still being written, and a file whose modification time alone
+    /// changed, such as from `touch`. When the length was taken from the file's size, the upload
+    /// also fails if the file it opens no longer has the size and modification time read when this
+    /// stream was built. Renaming or replacing the path does not fail the upload, which keeps
     /// reading the file it opened. A rewrite that changes neither the size nor, within the
     /// filesystem's timestamp resolution, the modification time is not detected. To have S3 reject
     /// an object that doesn't match the file as it was before the upload, calculate the file's
@@ -119,6 +121,14 @@ impl InputStream {
     /// Returns `true` when this `InputStream` reads from a local file.
     pub(crate) fn is_file_backed(&self) -> bool {
         matches!(self.inner, RawInputStream::Fs(_))
+    }
+
+    /// Returns the path of a file-backed stream.
+    pub(crate) fn file_path(&self) -> Option<&Path> {
+        match &self.inner {
+            RawInputStream::Fs(path_body) => Some(&path_body.path),
+            RawInputStream::Buf(_) | RawInputStream::Dyn(_) => None,
+        }
     }
 
     /// Checks, without opening it, that a file-backed stream's path names a

@@ -5,7 +5,7 @@
 
 use std::fmt;
 use std::ops::RangeInclusive;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use aws_sdk_s3::operation::abort_multipart_upload::AbortMultipartUploadError;
 use aws_sdk_s3::operation::complete_multipart_upload::CompleteMultipartUploadError;
@@ -92,7 +92,8 @@ pub enum ErrorKind {
     InputInvalid,
 
     /// An I/O operation failed. This covers both local filesystem failures
-    /// (opening, reading, writing, or renaming a file) and transport failures
+    /// (opening, reading, writing, or renaming a file, or a source file that
+    /// changed while it was uploaded) and transport failures
     /// while reading an object body from S3, such as a reset connection or a
     /// truncated response. The source error identifies which.
     ///
@@ -750,14 +751,23 @@ pub(crate) fn service_error<E: SdkOperationError>(e: SdkError<E, HttpResponse>) 
 /// Converts a failed PutObject into a transfer error.
 ///
 /// A PutObject whose file body reported that its source changed fails with
-/// [`ErrorKind::IOError`], as a multipart upload of the same file does. The SDK
-/// reports the body's error as a dispatch failure, which is otherwise a
-/// [`ErrorKind::ServiceError`]. The operation name stays on the error.
-pub(crate) fn put_object_error<E: SdkOperationError>(e: SdkError<E, HttpResponse>) -> Error {
+/// [`ErrorKind::IOError`] naming `source_path`, as a multipart upload of the
+/// same file does. The SDK reports the body's error as a dispatch failure,
+/// which is otherwise a [`ErrorKind::ServiceError`]. The error is not a
+/// transient transport failure, so it is not retried. The operation name stays
+/// on the error.
+pub(crate) fn put_object_error<E: SdkOperationError>(
+    e: SdkError<E, HttpResponse>,
+    source_path: Option<&Path>,
+) -> Error {
     let source_changed = crate::io::fs::reports_source_changed(&e);
     let mut error = service_error(e);
     if source_changed {
         error.kind = ErrorKind::IOError;
+        error.extra_mut().transient_transport = false;
+        if let Some(path) = source_path {
+            error = error.with_local("reading", path);
+        }
     }
     error
 }

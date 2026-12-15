@@ -188,8 +188,13 @@ async fn upload_expecting_failure(
         ))
 }
 
-/// Panics unless `error` is an `IOError` that names the changed source.
-fn assert_source_changed(error: &aws_s3_transfer::error::Error, change: Change) {
+/// Panics unless `error` is an `IOError` whose message names `path` and whose source chain names
+/// the change.
+fn assert_source_changed(error: &aws_s3_transfer::error::Error, path: &Path, change: Change) {
+    assert!(
+        error.to_string().contains(&path.display().to_string()),
+        "{change:?}: the error does not name the file: {error}"
+    );
     assert_eq!(
         error.kind(),
         &ErrorKind::IOError,
@@ -218,7 +223,7 @@ async fn single_put_fails_when_the_source_changes(target: Target) {
 
         let error = upload_expecting_failure(&t, &client, source.path(), change).await;
 
-        assert_source_changed(&error, change);
+        assert_source_changed(&error, source.path(), change);
         assert_eq!(
             recorder.count("PutObject"),
             1,
@@ -241,7 +246,7 @@ async fn multipart_fails_when_the_source_changes(target: Target) {
 
         let error = upload_expecting_failure(&t, &client, source.path(), change).await;
 
-        assert_source_changed(&error, change);
+        assert_source_changed(&error, source.path(), change);
         let parts = MULTIPART_LEN / PART_SIZE;
         assert!(
             (recorder.count("UploadPart") as u64) < parts,
@@ -267,7 +272,7 @@ async fn multipart_fails_when_the_source_changes_before_the_upload_opens_it(targ
 
         let error = upload_expecting_failure(&t, &client, source.path(), change).await;
 
-        assert_source_changed(&error, change);
+        assert_source_changed(&error, source.path(), change);
         assert_eq!(recorder.count("UploadPart"), 0, "{change:?}");
         assert_eq!(recorder.count("AbortMultipartUpload"), 1, "{change:?}");
         assert_nothing_stored(&t, KEY).await;
