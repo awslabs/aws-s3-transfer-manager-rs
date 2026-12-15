@@ -40,11 +40,6 @@ object UploadOutputDocumentation {
                 }
                 else -> upstream
             }
-            // S3 answers an append with the checksum of the request's data in its checksum value
-            // members, so those values are not of the object.
-            val appendNote = if ("PutObject" in responses && member.memberName.startsWith("Checksum") &&
-                member.memberName !in setOf("ChecksumAlgorithm", "ChecksumType")
-            ) "For an append upload, the checksum of the appended data only, not of the object." else ""
             // Transfer Manager fills ChecksumAlgorithm for single-request uploads too, so its
             // response provenance is stated in `meaning` instead.
             val transferFilled = member.memberName == "ChecksumAlgorithm"
@@ -83,7 +78,7 @@ object UploadOutputDocumentation {
                         "CompleteMultipartUpload request, and the initiation and part requests are not reported."
                 else -> ""
             }
-            val transferDocs = listOf(presence, lifecycle, meaning, appendNote).filter { it.isNotBlank() }
+            val transferDocs = listOf(presence, lifecycle, meaning).filter { it.isNotBlank() }
                 .joinToString("\n\n") { "<p>$it</p>" }
             val docs = listOf(wording, transferDocs).filter { it.isNotBlank() }.joinToString("\n\n")
             output.addMember(member.toBuilder().addTrait(DocumentationTrait(docs)).build())

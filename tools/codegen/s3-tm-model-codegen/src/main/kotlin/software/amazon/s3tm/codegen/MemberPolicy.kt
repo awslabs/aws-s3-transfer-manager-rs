@@ -380,6 +380,5 @@ private const val APPEND_DOCS =
         "size bound.\n\n" +
         "If `write_offset_bytes`, `if_match` or `checksum_strategy` is unset, a HeadObject is sent first to " +
         "read the object's current size, ETag and checksum algorithm. A value that is set and does not match " +
-        "the object fails with code `PreconditionFailed`; only the algorithm of `checksum_strategy` is compared. " +
-        "An object stored with an algorithm other than CRC64NVME, CRC32, CRC32C, SHA-1 or SHA-256 fails with " +
-        "`ErrorKind::InputInvalid` before PutObject is sent."
+        "the object fails with code `PreconditionFailed`; only the algorithm of `checksum_strategy` is compared.\n\n" +
+        "The checksum members of the output hold the checksum of this request's data, not of the object."

@@ -52,8 +52,8 @@ async fn test_append_not_implemented_in_general_purpose_buckets() -> Result {
 }
 
 /// An append at offset 0 creates the object; an append at its size extends it. The ETag and the
-/// full-object checksum cover the combined content, and an object written by PutObject can be
-/// appended to.
+/// stored full-object checksum cover the combined content, the append response's checksum covers
+/// only the appended data, as S3's does, and an object written by PutObject can be appended to.
 #[tokio::test]
 async fn test_append_create_and_extend() -> Result {
     let f = Fixture::directory().await;
@@ -67,10 +67,10 @@ async fn test_append_create_and_extend() -> Result {
     let expected = b"hello world";
     assert_eq!(f.content("a").await, expected);
     assert_eq!(out.e_tag.as_deref(), Some(md5_etag(expected).as_str()));
-    // The SDK sends a CRC32 by default; the full-object checksum covers the combined content.
+    // The SDK sends a CRC32 by default. The response checksum covers only this request's data.
     assert_eq!(
         out.checksum_crc32.as_deref(),
-        Some(crc32(expected).as_str())
+        Some(crc32(b" world").as_str())
     );
 
     let head =
@@ -234,9 +234,10 @@ async fn test_append_checksum_algorithm_mismatch() -> Result {
             .body(ByteStream::from_static(b" world"))
             .send()
             .await?;
+    // The response checksum covers only this request's data.
     assert_eq!(
         out.checksum_crc32_c.as_deref(),
-        Some(crc32c(b"hello world").as_str())
+        Some(crc32c(b" world").as_str())
     );
     f.shutdown().await;
     Ok(())

@@ -58,8 +58,6 @@ class UploadOutputDocumentationTest {
         assertTrue(docs("Size").contains("size after an append upload, as S3 reports it"))
         assertTrue(docs("ChecksumAlgorithm").contains("checksum member set in the PutObject response"))
         assertFalse(docs("ChecksumAlgorithm").contains("Not returned for single-request uploads"))
-        assertTrue(docs("ChecksumSHA512").contains("checksum of the appended data only"))
-        assertFalse(docs("ChecksumAlgorithm").contains("checksum of the appended data only"))
         val generated = ModelGenerator.generate(projection, temporary, "1.6.3")
         val rust = Files.readString(generated.baseDir.resolve("src/model/_upload_output.rs"))
         assertFalse(rust.contains("Source responses:"))
