@@ -1498,7 +1498,7 @@ impl UploadTransfer {
                         "send-put-object",
                     ))
                     .await
-                    .map_err(|e| crate::retry::GuardError::Inner(crate::error::service_error(e)))
+                    .map_err(|e| crate::retry::GuardError::Inner(crate::error::put_object_error(e)))
             }
         })
         .instrument(tracing::trace_span!(

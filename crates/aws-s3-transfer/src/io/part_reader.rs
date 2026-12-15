@@ -408,7 +408,8 @@ impl PathBodyPartReader {
         let read_error = |e| Error::io_at("reading", &self.body.path, e);
         if stream_cx.direct_io() {
             // Managed threads: read directly, no thread pool hop.
-            read_exact_at(&self.file, &mut dst, offset).map_err(read_error)?;
+            read_exact_at(&self.file, &mut dst, offset)
+                .map_err(|e| read_error(self.snapshot.read_error(&self.file, e)))?;
             self.snapshot
                 .check_unchanged(&self.file)
                 .map_err(read_error)?;
@@ -417,7 +418,7 @@ impl PathBodyPartReader {
             let fd = Arc::clone(&self.file);
             let snapshot = self.snapshot;
             dst = tokio::task::spawn_blocking(move || {
-                read_exact_at(&fd, &mut dst, offset)?;
+                read_exact_at(&fd, &mut dst, offset).map_err(|e| snapshot.read_error(&fd, e))?;
                 snapshot.check_unchanged(&fd)?;
                 Ok::<_, std::io::Error>(dst)
             })

@@ -216,13 +216,15 @@ impl Body for DirectFileBody {
             // The check runs before the last chunk is published: the HTTP
             // layer may stop polling once it has the declared length.
             let is_last = to_read as u64 == this.unread;
-            let read = read_exact_at(&this.source.file, buffer, this.offset).and_then(|()| {
-                if is_last {
-                    this.source.snapshot.check_unchanged(&this.source.file)
-                } else {
-                    Ok(())
-                }
-            });
+            let read = read_exact_at(&this.source.file, buffer, this.offset)
+                .map_err(|e| this.source.snapshot.read_error(&this.source.file, e))
+                .and_then(|()| {
+                    if is_last {
+                        this.source.snapshot.check_unchanged(&this.source.file)
+                    } else {
+                        Ok(())
+                    }
+                });
             if let Err(error) = read {
                 this.unread = 0;
                 this.progress.terminate();
@@ -404,7 +406,8 @@ async fn read_task(
         let is_last = to_read as u64 == remaining;
 
         let read_result = tokio::task::spawn_blocking(move || -> io::Result<SegmentedBytes> {
-            read_exact_at(&file, &mut buffer, read_offset)?;
+            read_exact_at(&file, &mut buffer, read_offset)
+                .map_err(|e| snapshot.read_error(&file, e))?;
             // Checked before the last chunk is sent: the HTTP layer may stop
             // polling once it has the declared length.
             if is_last {
@@ -635,7 +638,9 @@ mod tests {
             result => panic!("expected truncation to fail the next chunk, got {result:?}"),
         };
 
-        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        // The short read is reported as the change that caused it.
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("size changed from"), "{error}");
         assert!(body.is_end_stream());
         assert_eq!(pool.metrics().in_use_bytes(), 0);
     }

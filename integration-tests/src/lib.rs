@@ -24,3 +24,4 @@ mod test_util;
 mod upload;
 mod upload_objects;
 mod upload_retry;
+mod upload_source_change;

@@ -747,6 +747,21 @@ pub(crate) fn service_error<E: SdkOperationError>(e: SdkError<E, HttpResponse>) 
     }
 }
 
+/// Converts a failed PutObject into a transfer error.
+///
+/// A PutObject whose file body reported that its source changed fails with
+/// [`ErrorKind::IOError`], as a multipart upload of the same file does. The SDK
+/// reports the body's error as a dispatch failure, which is otherwise a
+/// [`ErrorKind::ServiceError`]. The operation name stays on the error.
+pub(crate) fn put_object_error<E: SdkOperationError>(e: SdkError<E, HttpResponse>) -> Error {
+    let source_changed = crate::io::fs::reports_source_changed(&e);
+    let mut error = service_error(e);
+    if source_changed {
+        error.kind = ErrorKind::IOError;
+    }
+    error
+}
+
 /// Converts a failed HeadObject into an [`ErrorKind::ServiceError`].
 ///
 /// S3 answers a failed HEAD with the status and request ids only. A HEAD response has

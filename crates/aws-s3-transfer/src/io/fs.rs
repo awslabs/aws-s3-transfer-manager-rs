@@ -255,6 +255,18 @@ impl FileSnapshot {
         }
         Ok(())
     }
+
+    /// Returns the error for a failed read of `file`: the change, when `file`
+    /// no longer matches the snapshot, and otherwise `error`.
+    ///
+    /// A read past the end of a file that shrank fails before the check after
+    /// the read runs. This reports it as the change that caused it.
+    pub(crate) fn read_error(&self, file: &File, error: io::Error) -> io::Error {
+        match self.check_unchanged(file) {
+            Err(changed) => changed,
+            Ok(()) => error,
+        }
+    }
 }
 
 /// The error for an upload source whose size is no longer `expected` bytes.
@@ -265,10 +277,38 @@ pub(crate) fn source_changed_size(expected: u64, actual: u64) -> io::Error {
 }
 
 fn source_changed(detail: String) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        format!("the file changed while it was being uploaded: {detail}"),
-    )
+    io::Error::new(io::ErrorKind::InvalidData, SourceChanged(detail))
+}
+
+/// The cause of the [`io::Error`] that reports an upload source changed.
+///
+/// A single PUT's body reports the change to the HTTP client, which wraps it in
+/// a dispatch failure. The type lets the upload find it there and report the
+/// change as a local I/O error, as a multipart upload does.
+#[derive(Debug)]
+struct SourceChanged(String);
+
+impl std::fmt::Display for SourceChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the file changed while it was being uploaded: {}",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for SourceChanged {}
+
+/// Whether `error`, or any error in its source chain, reports that an upload
+/// source changed.
+pub(crate) fn reports_source_changed(error: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |e| e.source()).any(|e| {
+        e.is::<SourceChanged>()
+            || e.downcast_ref::<io::Error>()
+                .and_then(io::Error::get_ref)
+                .is_some_and(|inner| inner.is::<SourceChanged>())
+    })
 }
 
 /// Reads exactly enough bytes to fill every writable run in `dst`.
@@ -956,6 +996,27 @@ mod tests {
             error.to_string().contains("modification time changed"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn source_changed_is_found_through_wrapping_errors() {
+        #[derive(Debug)]
+        struct Wrapper(io::Error);
+        impl std::fmt::Display for Wrapper {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("dispatch failure")
+            }
+        }
+        impl std::error::Error for Wrapper {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+
+        let changed = Wrapper(source_changed_size(8, 9));
+        assert!(reports_source_changed(&changed));
+        let other = Wrapper(io::Error::new(io::ErrorKind::InvalidData, "other"));
+        assert!(!reports_source_changed(&other));
     }
 
     #[test]
