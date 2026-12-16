@@ -2023,26 +2023,26 @@ fn snapshot_state(state: &UploadState) -> UploadStateSnapshot {
 }
 
 /// Returns the append target from the request and HeadObject's `result`, filling the values the
-/// request left unset from the object. A set value that differs from the object fails with code
-/// `PreconditionFailed`. A missing object (`NotFound`) is created at offset 0 with no ETag.
+/// request left unset from the object. A set value that differs from the object, or a non-zero
+/// offset or an `If-Match` for a missing object, fails with `ErrorKind::InputInvalid`. A missing
+/// object (`NotFound`) is otherwise created at offset 0 with no ETag.
 fn append_target_from_head(
     request: &UploadInput,
     result: Result<aws_sdk_s3::operation::head_object::HeadObjectOutput, Error>,
 ) -> Result<AppendTarget, Error> {
-    let head = match result {
-        Ok(head) => Some(crate::sdk_v1::object_metadata_from_head_object(&head)),
-        Err(error) if error.code() == Some("NotFound") => None,
+    // The HeadObject request ID goes into input errors so the request can be traced.
+    let (head, request_id) = match result {
+        Ok(head) => {
+            let head = crate::sdk_v1::object_metadata_from_head_object(&head);
+            let request_id = head.request_id().map(str::to_owned);
+            (Some(head), request_id)
+        }
+        Err(error) if error.code() == Some("NotFound") => {
+            (None, error.request_id().map(str::to_owned))
+        }
         Err(error) => return Err(error),
     };
-    let error = |code, message: String| {
-        crate::error::invalid_service_response_ids(
-            "HeadObject",
-            head.as_ref().and_then(|head| head.request_id()),
-            head.as_ref().and_then(|head| head.extended_request_id()),
-            code,
-            message,
-        )
-    };
+    let request_id = request_id.as_deref().unwrap_or("unknown");
     let default_algorithm = || ChecksumStrategy::default().algorithm().clone();
 
     // The object's size, ETag and algorithm. A missing object has none of them; an existing one
@@ -2050,7 +2050,13 @@ fn append_target_from_head(
     let (size, e_tag, algorithm) = match &head {
         Some(head) => (
             head.content_length().ok_or_else(|| {
-                error(None, "HeadObject response has no Content-Length".to_owned())
+                crate::error::invalid_service_response_ids(
+                    "HeadObject",
+                    head.request_id(),
+                    head.extended_request_id(),
+                    None,
+                    "HeadObject response has no Content-Length",
+                )
             })?,
             head.e_tag(),
             Some(
@@ -2065,21 +2071,27 @@ fn append_target_from_head(
         .map(|strategy| strategy.algorithm());
 
     let mismatch = |field: &str, set: &dyn std::fmt::Debug, found: &dyn std::fmt::Debug| {
-        Err(error(
-            Some("PreconditionFailed"),
-            format!("append {field} {set:?} does not match the object's {found:?}"),
-        ))
+        Err(crate::error::invalid_input(format!(
+            "append {field} {set:?} does not match the object's {found:?} \
+             (HeadObject request ID {request_id})"
+        )))
     };
-    if let Some(offset) = request
+    let offset_mismatch = request
         .write_offset_bytes()
-        .filter(|&offset| offset != size)
-    {
+        .filter(|&offset| offset != size);
+    let if_match_mismatch = request
+        .if_match()
+        .filter(|&if_match| e_tag != Some(if_match));
+    if head.is_none() && (offset_mismatch.is_some() || if_match_mismatch.is_some()) {
+        return Err(crate::error::invalid_input(format!(
+            "append sets write_offset_bytes or if_match for an object that does not exist \
+             (HeadObject request ID {request_id})"
+        )));
+    }
+    if let Some(offset) = offset_mismatch {
         return mismatch("write_offset_bytes", &offset, &size);
     }
-    if let Some(if_match) = request
-        .if_match()
-        .filter(|&if_match| e_tag != Some(if_match))
-    {
+    if let Some(if_match) = if_match_mismatch {
         return mismatch("if_match", &if_match, &e_tag);
     }
     if let (Some(requested), Some(object)) = (requested, &algorithm) {
@@ -4411,10 +4423,10 @@ mod tests {
         append_target_from_head(&request.build().expect("valid upload input"), head)
     }
 
-    fn assert_precondition_failed(result: Result<AppendTarget, Error>) {
+    fn assert_input_invalid(result: Result<AppendTarget, Error>) {
         let error = result.expect_err("the request does not match the object");
-        assert_eq!(error.kind(), &crate::error::ErrorKind::ServiceError);
-        assert_eq!(error.code(), Some("PreconditionFailed"));
+        assert_eq!(error.kind(), &crate::error::ErrorKind::InputInvalid);
+        assert_eq!(error.code(), None);
     }
 
     /// With no target set, the offset, `If-Match` and algorithm all come from HeadObject: the
@@ -4441,17 +4453,17 @@ mod tests {
         assert_eq!(target.checksum_algorithm, ChecksumAlgorithm::Crc32C);
     }
 
-    /// Each set value that differs from the object fails the append as `PreconditionFailed`, the
-    /// code S3 uses for a stale `If-Match`, before PutObject is sent.
+    /// Each set value that differs from the object is an input error, raised before PutObject is
+    /// sent, not an S3 error.
     #[test]
     fn append_target_rejects_each_set_value_that_differs_from_the_object() {
         let object = || Ok(head_object_output(5, "\"e1\""));
-        assert_precondition_failed(target_from(
+        assert_input_invalid(target_from(
             append_request().write_offset_bytes(4),
             object(),
         ));
-        assert_precondition_failed(target_from(append_request().if_match("\"e0\""), object()));
-        assert_precondition_failed(target_from(
+        assert_input_invalid(target_from(append_request().if_match("\"e0\""), object()));
+        assert_input_invalid(target_from(
             append_request().checksum_strategy(crate::types::ChecksumStrategy::full_object(
                 crate::types::checksum::Crc32,
             )),
@@ -4480,15 +4492,15 @@ mod tests {
     }
 
     /// A request that expects an existing object, by a non-zero offset or an `If-Match`, fails
-    /// when the object is missing instead of creating it.
+    /// as an input error when the object is missing, instead of creating it.
     #[test]
     fn append_target_for_a_missing_object_rejects_an_offset_or_etag() {
         let missing = || Err(Error::test_service_error("NotFound"));
-        assert_precondition_failed(target_from(
+        assert_input_invalid(target_from(
             append_request().write_offset_bytes(5),
             missing(),
         ));
-        assert_precondition_failed(target_from(append_request().if_match("\"e1\""), missing()));
+        assert_input_invalid(target_from(append_request().if_match("\"e1\""), missing()));
     }
 
     /// A HeadObject response without `Content-Length` gives no offset to append at, so it fails
@@ -4675,6 +4687,68 @@ mod tests {
             transfer.execute(&mut head).await,
             WorkOutcome::Cancelled
         ));
+        assert_done(transfer.poll_work());
+        assert_eq!(put_object.num_calls(), 0);
+    }
+
+    /// An abort after HeadObject returned, before PutObject is scheduled, ends the append
+    /// without sending PutObject. A regression that schedules PutObject from
+    /// `AppendTargetResolved` after the abort fails the call count.
+    #[cfg_attr(miri, ignore)]
+    #[tokio::test]
+    async fn append_aborted_after_head_object_sends_no_put_object() {
+        let head_object = head_object_ok(5, "\"e1\"");
+        let put_object = append_put_object(5, "\"e1\"");
+        let transfer = create_append_transfer(
+            mock_client!(
+                aws_sdk_s3,
+                RuleMode::MatchAny,
+                &[head_object.clone(), put_object.clone()]
+            ),
+            append_request().build().expect("valid upload input"),
+        );
+
+        let mut head = assert_ready(transfer.poll_work());
+        assert!(matches!(
+            transfer.execute(&mut head).await,
+            WorkOutcome::Success { .. }
+        ));
+        assert!(matches!(
+            *transfer.inner.state.lock().expect("lock poisoned"),
+            UploadState::AppendTargetResolved { .. }
+        ));
+
+        transfer.request_abort();
+        assert_done(transfer.poll_work());
+        assert_eq!(head_object.num_calls(), 1);
+        assert_eq!(put_object.num_calls(), 0);
+    }
+
+    /// A HeadObject that returns after the upload ended leaves the ended state alone and
+    /// schedules no PutObject. `execute_head_object` is called directly so the request is sent
+    /// even though the abort token is cancelled.
+    #[cfg_attr(miri, ignore)]
+    #[tokio::test]
+    async fn head_object_returning_after_the_upload_ended_sends_no_put_object() {
+        let head_object = head_object_ok(5, "\"e1\"");
+        let put_object = append_put_object(5, "\"e1\"");
+        let transfer = create_append_transfer(
+            mock_client!(
+                aws_sdk_s3,
+                RuleMode::MatchAny,
+                &[head_object.clone(), put_object.clone()]
+            ),
+            append_request().build().expect("valid upload input"),
+        );
+
+        let _head = assert_ready(transfer.poll_work());
+        transfer.ctx().set_cancelled();
+        Transfer::on_terminal(&transfer);
+        assert!(matches!(
+            transfer.execute_head_object().await,
+            WorkOutcome::Cancelled
+        ));
+        assert_eq!(head_object.num_calls(), 1);
         assert_done(transfer.poll_work());
         assert_eq!(put_object.num_calls(), 0);
     }

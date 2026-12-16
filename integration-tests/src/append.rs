@@ -105,6 +105,21 @@ fn assert_appended_checksum(output: &UploadOutput, offset: u64) {
     );
 }
 
+/// Panics unless `error` is an input error that names the HeadObject request it was checked
+/// against.
+fn assert_input_invalid(error: &aws_s3_transfer::error::Error) {
+    assert_eq!(
+        error.kind(),
+        &ErrorKind::InputInvalid,
+        "unexpected error: {}",
+        describe_error(error)
+    );
+    assert!(
+        error.to_string().contains("HeadObject request ID"),
+        "input error does not name the HeadObject request: {error}"
+    );
+}
+
 /// Panics unless `error` is a service error with `code` from `operation`.
 fn assert_service_error(error: &aws_s3_transfer::error::Error, operation: &str, code: &str) {
     assert_eq!(
@@ -189,8 +204,8 @@ async fn append_to_uploaded_object_reads_head_object(target: Target) {
     t.shutdown().await;
 }
 
-/// A write offset that doesn't match HeadObject's size fails with `PreconditionFailed` from
-/// HeadObject, before any PutObject, and leaves the object unchanged.
+/// A write offset that doesn't match HeadObject's size fails with `InputInvalid` before any
+/// PutObject, and leaves the object unchanged.
 async fn stale_offset_fails_before_put_object(target: Target) {
     let t = target.connect().await;
     create(&t).await;
@@ -198,7 +213,7 @@ async fn stale_offset_fails_before_put_object(target: Target) {
 
     let error = send_err(append_at(&client, &t, 0).write_offset_bytes(0)).await;
 
-    assert_service_error(&error, "HeadObject", "PreconditionFailed");
+    assert_input_invalid(&error);
     assert_eq!(recorder.count("PutObject"), 0);
     assert_stored_bytes(&t, KEY, SEED, CHUNK).await;
     t.shutdown().await;
@@ -229,7 +244,7 @@ async fn stale_etag_fails_put_object(target: Target) {
 }
 
 /// An algorithm that doesn't match the object's, with the rest of the target unset, fails with
-/// `PreconditionFailed` from HeadObject, before any PutObject.
+/// `InputInvalid` before any PutObject.
 async fn algorithm_mismatch_fails_before_put_object(target: Target) {
     let t = target.connect().await;
     create(&t).await;
@@ -240,7 +255,7 @@ async fn algorithm_mismatch_fails_before_put_object(target: Target) {
     )
     .await;
 
-    assert_service_error(&error, "HeadObject", "PreconditionFailed");
+    assert_input_invalid(&error);
     assert_eq!(recorder.count("PutObject"), 0);
     assert_stored_bytes(&t, KEY, SEED, CHUNK).await;
     t.shutdown().await;
@@ -288,7 +303,105 @@ async fn general_purpose_bucket_is_rejected(target: Target) {
     t.shutdown().await;
 }
 
+/// An expected value set on `checksum_strategy` is sent as the checksum of this append's data.
+/// The correct value succeeds; a value of other bytes fails with `BadDigest` and leaves the
+/// object unchanged.
+async fn expected_value_checks_the_appended_data(target: Target) {
+    let t = target.connect().await;
+    create(&t).await;
+    let (client, _) = recorded_client(&t);
+    let strategy =
+        |value: String| ChecksumStrategy::full_object(Crc64Nvme).with_expected_value(value);
+
+    let wrong = digest(Alg::Crc64Nvme, SEED, 0, CHUNK);
+    let error = send_err(append_at(&client, &t, CHUNK).checksum_strategy(strategy(wrong))).await;
+    assert_service_error(&error, "PutObject", "BadDigest");
+    assert_stored_bytes(&t, KEY, SEED, CHUNK).await;
+
+    let right = digest(Alg::Crc64Nvme, SEED, CHUNK, CHUNK);
+    let output = send(append_at(&client, &t, CHUNK).checksum_strategy(strategy(right))).await;
+    assert_appended_checksum(&output, CHUNK);
+    assert_stored_bytes(&t, KEY, SEED, 2 * CHUNK).await;
+    t.shutdown().await;
+}
+
+/// An append from a file body (`InputStream::from_path`) sends the file's bytes, which land at the
+/// object's end.
+async fn file_body_append(target: Target) {
+    let t = target.connect().await;
+    create(&t).await;
+    let (client, _) = recorded_client(&t);
+    let file = tempfile::NamedTempFile::new().expect("temp file");
+    std::fs::write(file.path(), bytes_at(CHUNK, CHUNK)).expect("write temp file");
+
+    let output = send(
+        client
+            .upload()
+            .bucket(t.bucket())
+            .key(t.key(KEY))
+            .append(true)
+            .body(InputStream::from_path(file.path()).expect("open temp file")),
+    )
+    .await;
+
+    assert_eq!(output.size(), Some(2 * CHUNK as i64));
+    assert_appended_checksum(&output, CHUNK);
+    assert_stored_bytes(&t, KEY, SEED, 2 * CHUNK).await;
+    t.shutdown().await;
+}
+
+/// A PutObject that S3 applies but never answers is retried after the attempt timeout. The object
+/// already grew and has a new ETag, so the retry's offset and `If-Match` are both stale and the
+/// retry is rejected; which code the server reports depends on which check it runs first. The
+/// append's bytes are stored once and the upload still fails: the caller sees an error for data
+/// that landed.
+async fn retry_after_applied_append_fails(target: Target) {
+    let t = target
+        .connect_mock_configured(None, |b| {
+            b.timeout_config(
+                aws_smithy_types::timeout::TimeoutConfig::builder()
+                    .operation_attempt_timeout(std::time::Duration::from_secs(1))
+                    .build(),
+            )
+        })
+        .await;
+    let first = send(append_at(t.tm(), &t, 0)).await;
+    t.mock().expect("mock target").insert_fault(
+        t.bucket(),
+        &t.key(KEY),
+        s3_mock_server::FaultType::WithholdResponseHeaders,
+        0,
+        s3_mock_server::Occurrence::Once,
+    );
+
+    let error = send_err(
+        append_at(t.tm(), &t, CHUNK)
+            .write_offset_bytes(CHUNK as i64)
+            .set_if_match(first.e_tag().map(str::to_owned))
+            .checksum_strategy(ChecksumStrategy::full_object(Crc64Nvme)),
+    )
+    .await;
+
+    assert!(
+        matches!(
+            (error.kind(), error.operation_name(), error.code()),
+            (
+                ErrorKind::ServiceError,
+                Some("PutObject"),
+                Some("PreconditionFailed" | "InvalidWriteOffset")
+            )
+        ),
+        "unexpected error: {}",
+        describe_error(&error)
+    );
+    assert_stored_bytes(&t, KEY, SEED, 2 * CHUNK).await;
+    t.shutdown().await;
+}
+
 target_tests! {
+    expected_value_checks_the_appended_data: [mock_express, real_express];
+    file_body_append: [mock_express, real_express];
+    retry_after_applied_append_fails: [mock_express];
     append_creates_missing_object: [mock_express, real_express];
     chained_appends_skip_head_object: [mock_express, real_express];
     append_to_uploaded_object_reads_head_object: [mock_express, real_express];

@@ -160,6 +160,9 @@ class MemberPolicy(private val source: Model, private val sourceSymbols: RustSym
                         "value fails before the part that exceeds it is sent, and one that ends short of it " +
                         "fails before CompleteMultipartUpload is sent.",
             ),
+            modeled(put.getMember("WriteOffsetBytes").orElseThrow(), "write_offset_bytes").copy(
+                documentation = "Requires `append(true)`; otherwise the upload fails with `ErrorKind::InputInvalid`.",
+            ),
         ) + put.members().mapNotNull {
             when (it.memberName) {
                 "SSEKMSKeyId" -> modeled(it, "sse_kms_key_id")
@@ -379,6 +382,7 @@ private const val APPEND_DOCS =
         "One Zone directory bucket, or the body is a [`PartStream`](crate::io::PartStream) or has no upper " +
         "size bound.\n\n" +
         "If `write_offset_bytes`, `if_match` or `checksum_strategy` is unset, a HeadObject is sent first to " +
-        "read the object's current size, ETag and checksum algorithm. A value that is set and does not match " +
-        "the object fails with code `PreconditionFailed`; only the algorithm of `checksum_strategy` is compared.\n\n" +
-        "The checksum members of the output hold the checksum of this request's data, not of the object."
+        "read the object's current size, ETag and checksum algorithm. A mismatch fails with " +
+        "`ErrorKind::InputInvalid`.\n\n" +
+        "The checksum of `checksum_strategy`, including an expected value, and the checksum members of the " +
+        "output cover this request's data, not the object."
