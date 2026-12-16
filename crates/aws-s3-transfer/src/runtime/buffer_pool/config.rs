@@ -12,6 +12,7 @@ use super::geometry::PoolGeometry;
 use super::virtual_memory::page_size;
 use super::CarrierCount;
 use crate::config::MemoryBudgetConfig;
+use crate::types::ByteSize;
 
 /// Default carrier size before runtime page-size alignment.
 const DEFAULT_CARRIER_BYTES: usize = 16 * 1024;
@@ -92,29 +93,34 @@ impl BufferPoolBuilder {
         self
     }
 
-    /// Constructs an empty pool, detecting machine memory when the selected
-    /// capacity policy requires it.
+    /// Constructs an empty pool, detecting machine memory. `Auto` and `Fraction`
+    /// size the pool from it; a `Limit` above it is logged as a warning and
+    /// used unchanged.
     ///
     /// Construction fixes capacity and geometry but does not reserve virtual
     /// ranges or prepare physical memory. It reads `AWS_S3_TM_DIAGNOSTICS`, and
     /// starts the pool's maintenance thread only when that setting enables
     /// periodic memory snapshots (`memory.snapshot`).
     pub fn build(self) -> Result<super::BufferPool, BufferPoolBuildError> {
-        let needs_memory_detection = match self.memory_budget {
-            MemoryBudgetConfig::Auto => true,
-            MemoryBudgetConfig::Fraction(fraction)
-                if fraction.is_finite() && 0.0 < fraction && fraction <= 1.0 =>
-            {
-                true
-            }
-            MemoryBudgetConfig::Fraction(_) => {
+        if let MemoryBudgetConfig::Fraction(fraction) = self.memory_budget {
+            if !(fraction.is_finite() && 0.0 < fraction && fraction <= 1.0) {
                 return Err(BufferPoolBuildError::InvalidCapacity);
             }
-            MemoryBudgetConfig::Limit(_) => false,
-        };
-        let detected_memory = needs_memory_detection
-            .then(crate::runtime::platform::available_ram)
-            .flatten();
+        }
+        // `Auto` and `Fraction` size the pool from detected memory; an explicit
+        // `Limit` is used as given and only checked against it.
+        let detected_memory = crate::runtime::platform::available_ram();
+        if let MemoryBudgetConfig::Limit(limit) = self.memory_budget {
+            if limit_exceeds_detected_memory(limit, detected_memory) {
+                tracing::warn!(
+                    target: crate::telemetry::TARGET_MEMORY,
+                    limit_bytes = limit.as_u64(),
+                    detected_memory_bytes = detected_memory,
+                    "buffer-pool memory limit exceeds detected memory; \
+                     the process can run out of memory before the pool is full"
+                );
+            }
+        }
         let diagnostics = crate::config::DiagnosticsConfig::from_env().memory();
         super::BufferPool::from_capacity(self.memory_budget, detected_memory, diagnostics)
     }
@@ -196,6 +202,14 @@ pub(crate) fn auto_capacity_bytes(detected_memory: Option<usize>) -> usize {
     }
 }
 
+/// Whether an explicit limit is larger than detected memory.
+///
+/// Detection reports total memory, not free memory, and returns `None` when
+/// unavailable, in which case nothing is reported.
+fn limit_exceeds_detected_memory(limit: ByteSize, detected_memory: Option<usize>) -> bool {
+    detected_memory.is_some_and(|detected| limit.as_u64() > detected as u64)
+}
+
 /// Resolves one capacity policy to bytes before carrier rounding.
 fn resolve_capacity_bytes(
     capacity: MemoryBudgetConfig,
@@ -251,6 +265,19 @@ mod tests {
     use super::*;
     use crate::runtime::buffer_pool::BufferPool;
     use crate::types::ByteSize;
+
+    #[test]
+    fn test_limit_above_detected_memory_is_reported() {
+        // Small sizes keep the arithmetic inside a 32-bit `usize`.
+        let limit = ByteSize::mib(512);
+        let mib = ByteSize::mib(1).as_usize();
+
+        assert!(limit_exceeds_detected_memory(limit, Some(256 * mib)));
+        assert!(!limit_exceeds_detected_memory(limit, Some(512 * mib)));
+        assert!(!limit_exceeds_detected_memory(limit, Some(1024 * mib)));
+        // Unknown memory is not evidence of an oversized limit.
+        assert!(!limit_exceeds_detected_memory(limit, None));
+    }
 
     const GIB: usize = 1024 * 1024 * 1024;
 

@@ -47,9 +47,12 @@ impl DownloadFluentBuilder {
     /// cancelled.
     ///
     /// Successful completion means every byte was accepted by the operating
-    /// system and the temporary file was renamed. It does not call `sync_data`,
-    /// `sync_all`, or synchronize the parent directory, and therefore does not
-    /// promise persistence across a system crash or power loss.
+    /// system and the temporary file was renamed. On Linux and Android, an
+    /// error the filesystem reports when the file is closed, as NFS, SMB and
+    /// FUSE do for writes they could not complete, fails the download, and the
+    /// temporary file is removed. A successful download does not sync the file
+    /// or its parent directory, and therefore does not promise persistence
+    /// across a system crash or power loss.
     #[cfg(any(unix, windows, target_os = "wasi"))]
     pub async fn write_to_path(
         self,

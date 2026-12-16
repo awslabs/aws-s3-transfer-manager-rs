@@ -371,8 +371,10 @@ impl Drop for DownloadHandle {
 /// temporary file is deleted.
 ///
 /// Success means the operating system accepted every byte and, for a managed
-/// path, completed the rename. The transfer manager does not call `sync_data`,
-/// `sync_all`, or synchronize the parent directory, so success is not a
+/// path, completed the rename. On Linux and Android, an error the filesystem
+/// reports when a managed path's file is closed, as NFS, SMB and FUSE do for
+/// writes they could not complete, fails the download. A successful download
+/// does not sync the file or its parent directory, so success is not a
 /// persistence guarantee across a system crash or power loss.
 #[derive(Debug)]
 pub struct ManagedDownloadHandle {
@@ -486,10 +488,6 @@ impl ManagedDownloadHandle {
     /// [`cleanup`](Self::cleanup) nor drop acts on that name afterwards.
     async fn finalize(&mut self) -> Result<(), error::Error> {
         if let (Some(temp), Some(dest)) = (self.temp_path.take(), &self.dest_path) {
-            // TODO(vnext): consider an opt-in download durability policy. Managed
-            // path downloads would sync file data before rename and the parent
-            // directory after rename where supported. The latency and cross-platform
-            // semantics make this a client/API policy rather than the default.
             if let Err(e) = crate::io::fs::rename_async(&temp, dest).await {
                 let _ = crate::io::fs::remove_file_async(&temp).await;
                 return Err(error::io_at("renaming temporary file to", dest, e));

@@ -19,6 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `UploadOutput::checksum_algorithm` is set for single-request uploads too, not only for multipart
   uploads.
+- A `sleep_impl` set on the S3 client configuration (`SdkConfig` or `aws_sdk_s3::config::Builder`) also
+  drives the transfer manager's retry backoff and the deadline after which it cancels and reissues a
+  slow download request. Both previously used Tokio's timer directly, so an injected sleep did not
+  apply to them. With no `sleep_impl` configured, the transfer manager installs a Tokio sleep on the
+  S3 client it builds, except on `wasm32-unknown-unknown`, where the S3 client keeps the SDK's
+  behavior with no sleep configured.
+- `BufferPoolBuilder::build` logs a warning when `MemoryBudgetConfig::Limit` exceeds the detected
+  memory of the machine or container. The limit is still used as given.
 - The `Display` of a failed HeadObject includes the HTTP status: `(404: NotFound)`, or `(403)` when
   there is no error code. A HEAD response has no body, so S3 sends no code for most failures. Other
   operations display as before.
@@ -28,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On Linux and Android, `write_to_path` and `download_objects` fail a download when closing its
+  destination file reports an error, as NFS, SMB and FUSE do for writes they could not complete.
+  Such downloads used to succeed over data that was never written. `write_to_file` is unchanged.
 - The `aws-s3-transfer` package includes `LICENSE` and `NOTICE`, and no longer includes
   development-only files such as `.gitignore`, `proptest-regressions/`, the external-types
   configurations and the integration tests.
