@@ -1217,10 +1217,26 @@ mod tests {
             let client = client_with_sleep(None, runtime);
             let runtime_sleep = format!("{:?}", client.handle.runtime.components().sleep_impl());
             assert!(runtime_sleep.contains("TokioSleep"), "{runtime_sleep}");
-            assert!(
-                client.handle.s3_client.config().sleep_impl().is_some(),
-                "built client receives the runtime's sleep"
-            );
+            // A timer, not just any sleep: a sleep that completes at once
+            // would make the SDK's backoff and timeouts fire immediately.
+            let sleep = client
+                .handle
+                .s3_client
+                .config()
+                .sleep_impl()
+                .expect("built client receives the runtime's sleep");
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap();
+            let elapsed = rt.block_on(async {
+                tokio::time::timeout(
+                    Duration::from_millis(20),
+                    sleep.sleep(Duration::from_secs(3600)),
+                )
+                .await
+            });
+            assert!(elapsed.is_err(), "a 1 h sleep completed within 20 ms");
         }
     }
 

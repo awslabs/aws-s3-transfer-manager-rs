@@ -350,8 +350,12 @@ impl LatencyTracker {
                 }
                 Err(e) => Err(GuardError::Inner(e)),
             },
-            // The deadline is polled outside Tokio's cooperative budget, so a
-            // request that exhausts the budget cannot hold it off.
+            // `tokio::time::timeout`'s race, with the deadline on `sleep_impl`,
+            // which `timeout` cannot take. `biased` polls `fut` first, so a
+            // result ready together with the deadline wins. `unconstrained`
+            // polls the deadline outside Tokio's cooperative budget, so a
+            // request that keeps exhausting the budget cannot hold the
+            // deadline off.
             Some(dl) => match tokio::select! {
                 biased;
                 out = fut => Some(out),
@@ -756,11 +760,49 @@ mod tests {
             tracker.record(Duration::from_millis(100));
         }
         let sleep = RecordingSleep::default();
-        let result = block_on(tracker.guarded(&sleep.as_shared_sleep(), true, async {
-            Ok::<_, crate::error::Error>(7)
-        }));
-        assert!(matches!(result, Ok(7)));
+        // Unbiased `select!` picks a random branch first; 64 rounds make a
+        // missing `biased` fail with probability 1 - 2^-64.
+        for _ in 0..64 {
+            let result = block_on(tracker.guarded(&sleep.as_shared_sleep(), true, async {
+                Ok::<_, crate::error::Error>(7)
+            }));
+            assert!(matches!(result, Ok(7)));
+        }
+        assert_eq!(
+            sleep.requested().len(),
+            64,
+            "every round races an armed deadline"
+        );
         assert_eq!(tracker.timeout_count(), 0);
+    }
+
+    /// The deadline fires while the request keeps exhausting Tokio's
+    /// cooperative budget: a request whose Tokio resources are always ready
+    /// cannot hold the deadline off. Fails if the deadline is polled under the
+    /// budget, without `unconstrained`.
+    #[cfg_attr(miri, ignore)]
+    #[tokio::test]
+    async fn guarded_deadline_fires_when_request_exhausts_coop_budget() {
+        let tracker = LatencyTracker::new();
+        for _ in 0..WARM_THRESHOLD {
+            tracker.record(Duration::from_millis(100));
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let busy = async move {
+            loop {
+                tx.send(()).unwrap();
+                rx.recv().await;
+            }
+            #[allow(unreachable_code)]
+            Ok::<(), crate::error::Error>(())
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            tracker.guarded(&tokio_sleep(), true, busy),
+        )
+        .await
+        .expect("deadline was held off by the request's coop budget");
+        assert!(matches!(result, Err(GuardError::DeadlineExceeded(_))));
     }
 
     #[cfg_attr(miri, ignore)]

@@ -624,11 +624,11 @@ mod tests {
                 );
                 std::thread::yield_now();
             }
-            assert_eq!(
-                q2.state.lock().pending,
-                0,
-                "enter returned while the flush was in progress"
-            );
+            // Read before asserting: a failing assertion must not unwind while
+            // the lock is held, or the std backend's poisoned lock aborts the
+            // process when `guard` drops.
+            let pending = q2.state.lock().pending;
+            assert_eq!(pending, 0, "enter returned while the flush was in progress");
             released2.store(true, Ordering::Release);
             drop(guard);
         });

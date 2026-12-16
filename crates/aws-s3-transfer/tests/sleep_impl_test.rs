@@ -18,7 +18,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use aws_s3_transfer::config::{ConcurrencyMode, PartSize};
@@ -48,12 +48,13 @@ const CLOSED_WINDOW: Duration = Duration::from_millis(2_500);
 const EVENT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A sleep that holds each timer of at least `min` until the next
-/// [`release`](Self::release) after it was requested. Shorter timers complete
-/// at once.
+/// [`release`](Self::release) after it was requested, and records the
+/// duration of each timer it holds. Shorter timers complete at once.
 #[derive(Debug, Clone)]
 struct GatedSleep {
     min: Duration,
     releases: Arc<watch::Sender<u64>>,
+    held: Arc<Mutex<Vec<Duration>>>,
 }
 
 impl GatedSleep {
@@ -61,7 +62,13 @@ impl GatedSleep {
         Self {
             min,
             releases: Arc::new(watch::channel(0).0),
+            held: Arc::default(),
         }
+    }
+
+    /// Durations of the timers held so far, in request order.
+    fn held(&self) -> Vec<Duration> {
+        self.held.lock().unwrap().clone()
     }
 
     /// Completes every held timer. Timers requested later wait for a later
@@ -78,6 +85,7 @@ impl AsyncSleep for GatedSleep {
         }
         let mut releases = self.releases.subscribe();
         let requested_at = *releases.borrow_and_update();
+        self.held.lock().unwrap().push(duration);
         Sleep::new(async move {
             // Err means the sender is gone; the timer then never completes.
             if releases.wait_for(|n| *n > requested_at).await.is_err() {
@@ -117,18 +125,43 @@ fn sdk_config(
 
 /// In-process S3 that fails the first PUT with a transient I/O error after
 /// reading its body and accepts every later PUT.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 struct FirstPutFails {
     puts: Arc<AtomicUsize>,
+    sleep: GatedSleep,
+    /// How many timers `sleep` held when the first PUT failed: every later
+    /// timer was requested after the failure.
+    held_at_failure: Arc<OnceLock<usize>>,
+}
+
+impl FirstPutFails {
+    fn new(sleep: &GatedSleep) -> Self {
+        Self {
+            puts: Arc::default(),
+            sleep: sleep.clone(),
+            held_at_failure: Arc::default(),
+        }
+    }
+
+    /// Whether `sleep` held a timer requested after the first PUT failed.
+    fn timer_held_after_failure(&self) -> bool {
+        self.held_at_failure
+            .get()
+            .is_some_and(|&n| self.sleep.held().len() > n)
+    }
 }
 
 impl HttpConnector for FirstPutFails {
     fn call(&self, request: HttpRequest) -> HttpConnectorFuture {
         let n = self.puts.fetch_add(1, Ordering::SeqCst);
         let body = request.into_body();
+        let this = self.clone();
         HttpConnectorFuture::new(async move {
             ByteStream::new(body).collect().await.unwrap();
             if n == 0 {
+                this.held_at_failure
+                    .set(this.sleep.held().len())
+                    .expect("only the first PUT fails");
                 return Err(ConnectorError::io("connection reset".into()));
             }
             let mut response = HttpResponse::new(200.try_into().unwrap(), SdkBody::empty());
@@ -145,7 +178,7 @@ impl HttpConnector for FirstPutFails {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retry_backoff_waits_on_configured_sleep_on_managed_runtime() {
     let sleep = GatedSleep::new(Duration::ZERO);
-    let s3 = FirstPutFails::default();
+    let s3 = FirstPutFails::new(&sleep);
     let tm = aws_s3_transfer::Client::new(
         aws_s3_transfer::Config::builder()
             .s3_config(&sdk_config(s3.clone(), &sleep))
@@ -162,7 +195,15 @@ async fn retry_backoff_waits_on_configured_sleep_on_managed_runtime() {
         .unwrap();
     let upload = tokio::spawn(upload.join());
 
-    wait_until("the first PUT", || s3.puts.load(Ordering::SeqCst) >= 1).await;
+    // The backoff is the first timer requested after the first PUT fails;
+    // timers requested earlier, such as stalled-stream protection's check
+    // interval that starts with the PUT, do not count. A retry sent first
+    // ends the wait, so a backoff on another clock fails the assertion below
+    // rather than this wait.
+    wait_until("the backoff timer or the retry", || {
+        s3.timer_held_after_failure() || s3.puts.load(Ordering::SeqCst) >= 2
+    })
+    .await;
     tokio::time::sleep(CLOSED_WINDOW).await;
     assert_eq!(
         s3.puts.load(Ordering::SeqCst),
