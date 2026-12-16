@@ -1069,6 +1069,7 @@ impl DownloadTransfer {
 
         let mut initial = Some((body, checksum));
         let recv_latencies = &self.inner.ctx.handle.telemetry.recv_latencies;
+        let sleep_impl = self.inner.ctx.handle.runtime.components().sleep_impl();
         // The deadline guards only the GET response (TTFB); the body-read is
         // untimed. The first attempt reuses the discovery body — no network send
         // — so it skips the `guarded` timer entirely (timing/recording a ~0µs
@@ -1076,71 +1077,76 @@ impl DownloadTransfer {
         // goes through `guarded`, which times and records its TTFB.
         let reservation = slot.reservation();
         let retry_classify = crate::retry::classify_body_retry;
-        let result = crate::retry::retry(req_metrics.metrics_mut(), retry_classify, |allow_hedge| {
-            let pre_issued = initial.take();
-            let etag = etag.clone();
-            let ctx = self.inner.ctx.clone();
-            let reissue_range = reissue_range.clone();
-            let mut builder =
-                copy_fields_to_get_object_request(input, ctx.s3_client().get_object());
-            if let Some(r) = reissue_range.as_ref() {
-                builder = builder.set_range(Some(format!("bytes={}-{}", r.start(), r.end())));
-            }
-            if let Some(etag) = etag.as_ref() {
-                builder = builder.if_match(etag.as_ref());
-            }
-            let checksum = ChecksumCapture::new();
-            let req = builder
-                .customize()
-                .interceptor(Capture::new().with(&checksum))
-                .config_override(ctx.download_get_override(input.bucket()));
-            async move {
-                // Obtain the body stream. First attempt reuses the discovery body
-                // (no send, untimed); a re-issue is TTFB-guarded (times + records).
-                let (body, checksum) = match pre_issued {
-                    Some(initial) => initial,
-                    None => {
-                        // A re-issue without a byte range would fetch the whole
-                        // object into this chunk's slot. S3 always returns a
-                        // content-range for a ranged/partNumber GET, so a missing
-                        // range is a contract violation — fail the chunk rather
-                        // than issue an unbounded GET. Use a terminal kind
-                        // (`RuntimeError`, NoRetry in `classify_body_retry`): the
-                        // range cannot appear on a re-issue, so retrying would
-                        // deterministically fail again and waste a backoff.
-                        if reissue_range.is_none() {
-                            return Err(crate::retry::GuardError::Inner(
-                                crate::error::Error::new(
-                                    crate::error::ErrorKind::RuntimeError,
-                                    "cannot re-issue discovery chunk: response carried no content-range",
-                                ),
-                            ));
+        let result = crate::retry::retry(
+            req_metrics.metrics_mut(),
+            sleep_impl,
+            retry_classify,
+            |allow_hedge| {
+                let pre_issued = initial.take();
+                let etag = etag.clone();
+                let ctx = self.inner.ctx.clone();
+                let reissue_range = reissue_range.clone();
+                let mut builder =
+                    copy_fields_to_get_object_request(input, ctx.s3_client().get_object());
+                if let Some(r) = reissue_range.as_ref() {
+                    builder = builder.set_range(Some(format!("bytes={}-{}", r.start(), r.end())));
+                }
+                if let Some(etag) = etag.as_ref() {
+                    builder = builder.if_match(etag.as_ref());
+                }
+                let checksum = ChecksumCapture::new();
+                let req = builder
+                    .customize()
+                    .interceptor(Capture::new().with(&checksum))
+                    .config_override(ctx.download_get_override(input.bucket()));
+                async move {
+                    // Obtain the body stream. First attempt reuses the discovery body
+                    // (no send, untimed); a re-issue is TTFB-guarded (times + records).
+                    let (body, checksum) = match pre_issued {
+                        Some(initial) => initial,
+                        None => {
+                            // A re-issue without a byte range would fetch the whole
+                            // object into this chunk's slot. S3 always returns a
+                            // content-range for a ranged/partNumber GET, so a missing
+                            // range is a contract violation — fail the chunk rather
+                            // than issue an unbounded GET. Use a terminal kind
+                            // (`RuntimeError`, NoRetry in `classify_body_retry`): the
+                            // range cannot appear on a re-issue, so retrying would
+                            // deterministically fail again and waste a backoff.
+                            if reissue_range.is_none() {
+                                return Err(crate::retry::GuardError::Inner(
+                                    crate::error::Error::new(
+                                        crate::error::ErrorKind::RuntimeError,
+                                        "cannot re-issue discovery chunk: response carried no content-range",
+                                    ),
+                                ));
+                            }
+                            let body = recv_latencies
+                                .guarded(sleep_impl, allow_hedge, async {
+                                    req.send()
+                                        .await
+                                        .map(|resp| resp.body)
+                                        .map_err(error::service_error)
+                                })
+                                .await?;
+                            (body, checksum)
                         }
-                        let body = recv_latencies
-                            .guarded(allow_hedge, async {
-                                req.send()
-                                    .await
-                                    .map(|resp| resp.body)
-                                    .map_err(error::service_error)
-                            })
-                            .await?;
-                        (body, checksum)
-                    }
-                };
-                // Untimed: drain the body. Errors here are inner (retryable IO).
-                collect_response_body(
-                    &ctx.handle.buffer_pool,
-                    body,
-                    &checksum,
-                    reservation,
-                    expected_len,
-                    || ctx.is_active(),
-                )
-                .await
-                .map(|segmented| (segmented, checksum))
-                .map_err(crate::retry::GuardError::Inner)
-            }
-        })
+                    };
+                    // Untimed: drain the body. Errors here are inner (retryable IO).
+                    collect_response_body(
+                        &ctx.handle.buffer_pool,
+                        body,
+                        &checksum,
+                        reservation,
+                        expected_len,
+                        || ctx.is_active(),
+                    )
+                    .await
+                    .map(|segmented| (segmented, checksum))
+                    .map_err(crate::retry::GuardError::Inner)
+                }
+            },
+        )
         .instrument(tracing::trace_span!(
             target: crate::telemetry::TARGET_TRANSFER_DOWNLOAD,
             "download-part",
@@ -1243,6 +1249,7 @@ impl DownloadTransfer {
         let reservation = slot.reservation();
 
         let recv_latencies = &self.inner.ctx.handle.telemetry.recv_latencies;
+        let sleep_impl = self.inner.ctx.handle.runtime.components().sleep_impl();
         // The deadline guards only the GET response (send → headers ≈ TTFB): the
         // `recv_latencies.guarded(send)` wrapper times the send, then the body is
         // read UNTIMED. A large part on a slow-but-healthy link takes a long time
@@ -1257,8 +1264,11 @@ impl DownloadTransfer {
             .object_meta
             .get()
             .map(ObjectMetadata::total_object_size);
-        let result =
-            crate::retry::retry(req_metrics.metrics_mut(), retry_classify, |allow_hedge| {
+        let result = crate::retry::retry(
+            req_metrics.metrics_mut(),
+            sleep_impl,
+            retry_classify,
+            |allow_hedge| {
                 let rh = range_header.clone();
                 let etag = etag.clone();
                 let ctx = self.inner.ctx.clone();
@@ -1281,7 +1291,7 @@ impl DownloadTransfer {
                     // so a mismatch is classified before we commit to the body read.
                     let rh_validate = rh.clone();
                     let resp = recv_latencies
-                        .guarded(allow_hedge, async move {
+                        .guarded(sleep_impl, allow_hedge, async move {
                             let resp = req.send().await.map_err(error::service_error)?;
                             validate_content_range(
                                 &rh_validate,
@@ -1311,13 +1321,14 @@ impl DownloadTransfer {
                         chunk_meta, segmented, checksum,
                     ))
                 }
-            })
-            .instrument(tracing::trace_span!(
-                target: crate::telemetry::TARGET_TRANSFER_DOWNLOAD,
-                "download-part-reissue",
-                tid = %self.id()
-            ))
-            .await;
+            },
+        )
+        .instrument(tracing::trace_span!(
+            target: crate::telemetry::TARGET_TRANSFER_DOWNLOAD,
+            "download-part-reissue",
+            tid = %self.id()
+        ))
+        .await;
         let _ = req_metrics.finish();
 
         let (chunk_meta, segmented, checksum) = match result {
