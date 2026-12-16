@@ -6,7 +6,7 @@
 //! An upload from a file fails when the file changes while it is uploaded.
 //!
 //! Each test changes the source from an S3 client interceptor when the transfer manager starts
-//! a chosen request: after it opened the file, and before the request's body is read. The file
+//! a chosen request, before the request's body is read. The file
 //! grows, shrinks, or is rewritten at the same size with a later modification time. The tests
 //! check what the caller gets from `join`, how many attempts the S3 client made, that a
 //! multipart upload is aborted, and that nothing is stored.
@@ -207,7 +207,7 @@ fn assert_source_changed(error: &aws_s3_transfer::error::Error, path: &Path, cha
             .collect();
     let chain = chain.join(": ");
     assert!(
-        chain.contains("changed while it was being uploaded"),
+        chain.contains("changed after the upload recorded its size"),
         "{change:?}: {chain}"
     );
 }
@@ -231,6 +231,23 @@ async fn single_put_fails_when_the_source_changes(target: Target) {
         );
         assert_nothing_stored(&t, KEY).await;
     }
+    t.shutdown().await;
+}
+
+/// A single PUT of an empty file that grows after the transfer manager opened it fails with
+/// `IOError`, and nothing is stored. An empty body reads nothing, so it checks the file when the
+/// request is sent.
+async fn single_put_of_an_empty_file_fails_when_it_grows(target: Target) {
+    let t = target.connect().await;
+    let source = tempfile::NamedTempFile::new().expect("create upload source");
+    let change = Change::Grow;
+    let (client, recorder) = client(&t, Operation::PutObject, source.path(), change);
+
+    let error = upload_expecting_failure(&t, &client, source.path(), change).await;
+
+    assert_source_changed(&error, source.path(), change);
+    assert_eq!(recorder.count("PutObject"), 1, "PutObject attempts");
+    assert_nothing_stored(&t, KEY).await;
     t.shutdown().await;
 }
 
@@ -283,6 +300,11 @@ async fn multipart_fails_when_the_source_changes_before_the_upload_opens_it(targ
 #[tokio::test(flavor = "multi_thread")]
 async fn single_put_fails_when_the_source_changes_mock_gp() {
     single_put_fails_when_the_source_changes(Target::mock_gp()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn single_put_of_an_empty_file_fails_when_it_grows_mock_gp() {
+    single_put_of_an_empty_file_fails_when_it_grows(Target::mock_gp()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

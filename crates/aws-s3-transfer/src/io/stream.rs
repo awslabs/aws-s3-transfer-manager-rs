@@ -81,9 +81,10 @@ impl InputStream {
     /// A multipart upload reads each part from the file once, and every attempt of that part sends
     /// the same bytes.
     ///
-    /// The upload records the file's size and modification time when it opens the file. It fails if
-    /// either has changed after it reads each part of a multipart upload, or before a
-    /// single-request upload sends its last bytes, on every attempt. This includes a file that
+    /// The upload records the file's size and modification time when it opens the file, and fails
+    /// if either has changed. A multipart upload checks after it reads each part. A single-request
+    /// upload checks on every attempt, before it sends its last bytes, or when it sends the
+    /// request for an empty file. This includes a file that
     /// grew, such as a log that is still being written, and a file whose modification time alone
     /// changed, such as from `touch`. When the length was taken from the file's size, the upload
     /// also fails if the file it opens no longer has the size and modification time read when this

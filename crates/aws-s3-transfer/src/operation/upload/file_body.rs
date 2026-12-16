@@ -81,14 +81,38 @@ impl FileBodySource {
 struct FileBodyProgress {
     pending: SegmentedBytes,
     remaining: u64,
+    /// Whether an empty body has yet to check its source. See
+    /// [`for_file`](Self::for_file).
+    empty_check_pending: bool,
 }
 
 impl FileBodyProgress {
+    /// Tracks `length` bytes still to emit.
     fn new(length: u64) -> Self {
         Self {
             pending: SegmentedBytes::from(Bytes::new()),
             remaining: length,
+            empty_check_pending: false,
         }
+    }
+
+    /// Tracks `length` bytes of a file body.
+    ///
+    /// An empty body reads nothing, so the check before its last chunk never
+    /// runs. It reports that it isn't at its end until it has been polled
+    /// once, so the HTTP layer polls it when it sends the request, and that
+    /// poll checks the source instead.
+    fn for_file(length: u64) -> Self {
+        let mut progress = Self::new(length);
+        progress.empty_check_pending = length == 0;
+        progress
+    }
+
+    /// Checks `source` on an empty body's first poll, and returns the result.
+    /// Returns `None` for any other poll.
+    fn take_empty_check(&mut self, source: &FileBodySource) -> Option<io::Result<()>> {
+        std::mem::take(&mut self.empty_check_pending)
+            .then(|| source.snapshot.check_unchanged(&source.file))
     }
 
     /// Makes one completed pooled chunk available to the HTTP layer.
@@ -138,7 +162,7 @@ impl FileBodyProgress {
     }
 
     fn is_end_stream(&self) -> bool {
-        self.remaining == 0
+        self.remaining == 0 && !self.empty_check_pending
     }
 }
 
@@ -168,7 +192,7 @@ impl DirectFileBody {
             source,
             offset,
             unread: length,
-            progress: FileBodyProgress::new(length),
+            progress: FileBodyProgress::for_file(length),
             buffer: None,
         }
     }
@@ -183,6 +207,9 @@ impl Body for DirectFileBody {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
         let this = self.get_mut();
+        if let Some(checked) = this.progress.take_empty_check(&this.source) {
+            return Poll::Ready(checked.err().map(Err));
+        }
         loop {
             if let Some(frame) = this.progress.take_frame() {
                 return Poll::Ready(Some(Ok(frame)));
@@ -307,7 +334,7 @@ impl OffloadedFileBody {
         Self {
             reader_runtime,
             state: OffloadedState::Pending { source, offset },
-            progress: FileBodyProgress::new(length),
+            progress: FileBodyProgress::for_file(length),
         }
     }
 }
@@ -329,6 +356,11 @@ impl Body for OffloadedFileBody {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
         let this = self.get_mut();
+        if let OffloadedState::Pending { source, .. } = &this.state {
+            if let Some(checked) = this.progress.take_empty_check(source) {
+                return Poll::Ready(checked.err().map(Err));
+            }
+        }
         loop {
             if let Some(frame) = this.progress.take_frame() {
                 return Poll::Ready(Some(Ok(frame)));
@@ -921,7 +953,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("changed while it was being uploaded"),
+                .contains("changed after the upload recorded its size"),
             "{error}"
         );
         assert_eq!(pool.metrics().in_use_bytes(), 0);
@@ -945,10 +977,33 @@ mod tests {
             assert!(
                 error
                     .to_string()
-                    .contains("changed while it was being uploaded"),
+                    .contains("changed after the upload recorded its size"),
                 "{error}"
             );
             assert_eq!(pool.metrics().in_use_bytes(), 0);
+        }
+    }
+
+    #[cfg_attr(miri, ignore)] // Tokio's I/O driver uses unsupported platform FFI under Miri.
+    #[tokio::test]
+    async fn empty_file_body_fails_when_the_file_grows_after_it_was_opened() {
+        for direct_io in [true, false] {
+            let tmp = write_tempfile(b"");
+            let pool = test_pool();
+            let stream = InputStream::read_from().path(tmp.path()).build().unwrap();
+            let body = stream.into_sdk_body(direct_io, pool.clone()).unwrap();
+            let retry = body.try_clone().expect("file body should be retryable");
+            assert!(!body.is_end_stream(), "an empty body must be polled once");
+            assert_eq!(collect_body(body).await.unwrap(), b"");
+
+            // The check runs when the body is polled, so a change after the
+            // body was created, and before it is sent, is reported.
+            append(tmp.path(), b"appended");
+            let error = collect_body(retry).await.unwrap_err();
+            assert!(
+                error.to_string().contains("size changed from 0 to 8 bytes"),
+                "{error}"
+            );
         }
     }
 

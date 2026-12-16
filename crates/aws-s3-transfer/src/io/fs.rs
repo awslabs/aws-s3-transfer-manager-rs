@@ -298,7 +298,7 @@ impl std::fmt::Display for SourceChanged {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "the file changed while it was being uploaded: {}",
+            "the file changed after the upload recorded its size and modification time: {}",
             self.0
         )
     }
