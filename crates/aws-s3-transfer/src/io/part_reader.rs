@@ -13,7 +13,7 @@ use bytes::{Buf, Bytes};
 use tokio::sync::Notify;
 
 use crate::io::error::Error;
-use crate::io::fs::read_exact_at;
+use crate::io::fs::{read_exact_at, FileSnapshot};
 use crate::io::path_body::PathBody;
 use crate::io::stream::RawInputStream;
 use crate::io::InputStream;
@@ -361,6 +361,9 @@ struct PathBodyPartReader {
     body: PathBody,
     state: Mutex<PartReaderState>, // std Mutex
     file: Arc<File>,
+    /// The file's size and modification time when it was opened. Every part
+    /// read is followed by a check against it.
+    snapshot: FileSnapshot,
 }
 
 impl PathBodyPartReader {
@@ -370,13 +373,15 @@ impl PathBodyPartReader {
         // order is sequential so kernel readahead would help, but concurrent execution creates
         // some scatter. Benchmark before adding.
         // TODO(vnext): does this need to be async now?
-        let file = Arc::new(body.open()?);
+        let (file, snapshot) = body.open()?;
+        let file = Arc::new(file);
         let offset = body.offset;
         let content_length = body.length;
         Ok(Self {
             body,
             state: Mutex::new(PartReaderState::new(content_length).with_offset(offset)),
             file,
+            snapshot,
         })
     }
 }
@@ -398,15 +403,23 @@ impl PathBodyPartReader {
         let mut dst = stream_cx.part_buffer();
         poll_fn(|cx| dst.poll_acquire(cx, part_size)).await?;
 
+        // Each part is checked after its read, so a change before the last
+        // part finishes reading fails the upload, including growth.
         let read_error = |e| Error::io_at("reading", &self.body.path, e);
         if stream_cx.direct_io() {
             // Managed threads: read directly, no thread pool hop.
-            read_exact_at(&self.file, &mut dst, offset).map_err(read_error)?;
+            read_exact_at(&self.file, &mut dst, offset)
+                .map_err(|e| read_error(self.snapshot.read_error(&self.file, e)))?;
+            self.snapshot
+                .check_unchanged(&self.file)
+                .map_err(read_error)?;
         } else {
             // Shared runtime: offload to blocking thread pool.
             let fd = Arc::clone(&self.file);
+            let snapshot = self.snapshot;
             dst = tokio::task::spawn_blocking(move || {
-                read_exact_at(&fd, &mut dst, offset)?;
+                read_exact_at(&fd, &mut dst, offset).map_err(|e| snapshot.read_error(&fd, e))?;
+                snapshot.check_unchanged(&fd)?;
                 Ok::<_, std::io::Error>(dst)
             })
             .await?
@@ -812,6 +825,42 @@ mod test {
     #[tokio::test]
     async fn test_path_part_reader_with_length_and_offset() {
         path_reader_test(Some(23), Some(4)).await;
+    }
+
+    #[cfg_attr(miri, ignore)]
+    #[tokio::test]
+    async fn path_reader_fails_a_part_read_after_the_file_grows() {
+        for direct_io in [true, false] {
+            let mut tmp = NamedTempFile::new().unwrap();
+            tmp.write_all(&[7u8; 30]).unwrap();
+            let reader = Arc::new(
+                Builder::new()
+                    .part_size(10)
+                    .direct_io(direct_io)
+                    .stream(InputStream::read_from().path(tmp.path()).build().unwrap())
+                    .buffer_pool(test_pool())
+                    .metrics(test_metrics())
+                    .telemetry(test_telemetry())
+                    .build()
+                    .unwrap(),
+            );
+            let PartReadStart::Ready(future) = reader.start_part_read().await else {
+                panic!("file source unexpectedly blocked");
+            };
+            assert_eq!(future.await.unwrap().unwrap().data.len(), 10);
+
+            tmp.write_all(b"appended").unwrap();
+            tmp.flush().unwrap();
+
+            let PartReadStart::Ready(future) = reader.start_part_read().await else {
+                panic!("file source unexpectedly blocked");
+            };
+            let error = future.await.unwrap_err();
+            assert!(
+                format!("{error:?}").contains("size changed from 30 to 38 bytes"),
+                "{error:?}"
+            );
+        }
     }
 
     #[cfg_attr(miri, ignore)]
@@ -1269,6 +1318,7 @@ mod test {
             path: tmp.path().to_path_buf(),
             offset: 10,
             length: 20,
+            built: None,
         };
         let reader = PathBodyPartReader::new(path_body).unwrap();
         let stream_cx = test_stream_cx(5);
@@ -1314,6 +1364,7 @@ mod test {
             path: tmp.path().to_path_buf(),
             offset: 0,
             length,
+            built: None,
         };
         let reader = PathBodyPartReader::new(path_body).unwrap();
         let stream_cx = test_stream_cx(5);
@@ -1340,6 +1391,7 @@ mod test {
             path: tmp.path().to_path_buf(),
             offset: 0,
             length: 3,
+            built: None,
         };
         let reader = PathBodyPartReader::new(path_body).unwrap();
         let stream_cx = test_stream_cx(10);

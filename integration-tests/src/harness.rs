@@ -289,6 +289,8 @@ pub(crate) struct ClientOptions {
     pub(crate) request_checksums_when_required: bool,
     /// Records every request attempt the client's S3 client sends.
     pub(crate) recorder: Option<crate::test_util::recorder::OperationRecorder>,
+    /// An interceptor added to the client's S3 client after the recorder.
+    pub(crate) interceptor: Option<aws_sdk_s3::config::SharedInterceptor>,
 }
 
 /// A transfer manager wired to a target, plus the bucket and (for mock targets)
@@ -439,6 +441,9 @@ impl TmTestClient {
         let mut s3_config = aws_sdk_s3::config::Builder::from(&shared_config.build());
         if let Some(recorder) = options.recorder {
             s3_config = s3_config.interceptor(recorder);
+        }
+        if let Some(interceptor) = options.interceptor {
+            s3_config.push_interceptor(interceptor);
         }
         let mut builder = aws_s3_transfer::Config::builder()
             .s3_config(aws_s3_transfer::config::S3ClientConfig::new(s3_config));
