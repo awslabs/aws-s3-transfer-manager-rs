@@ -67,6 +67,14 @@ object UploadRequestPolicy {
                 mapOf("IfMatchInitiatedTime" to Route.Omit(
                     "Abort-specific conditional parameter is not exposed; the SDK remains available.",
                 ))),
+        "HeadObject" to Rules(context + customerEncryption,
+            controlled(setOf("ChecksumMode"), "Always enabled to read the object's checksum algorithm.") +
+                controlled(setOf("IfMatch", "IfNoneMatch", "IfModifiedSince", "IfUnmodifiedSince"),
+                    "The append's conditions apply to its PutObject; the ETag is compared to IfMatch by the TM.") +
+                setOf(
+                    "PartNumber", "Range", "VersionId", "ResponseCacheControl", "ResponseContentDisposition",
+                    "ResponseContentEncoding", "ResponseContentLanguage", "ResponseContentType", "ResponseExpires",
+                ).associateWith { Route.Omit("Reads the whole current object; response overrides are unused.") }),
     )
 
     fun exposureExclusion(member: MemberShape): String? = when {

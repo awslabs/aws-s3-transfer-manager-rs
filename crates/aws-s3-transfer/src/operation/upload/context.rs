@@ -14,16 +14,15 @@ use smallvec::SmallVec;
 use crate::io::part_reader::{NextPartFuture, PartReader};
 use crate::io::{InputStream, PartData, SizeHint};
 use crate::model::{ChecksumAlgorithm, ChecksumType};
+use crate::operation::upload::append::AppendTarget;
 #[cfg(test)]
 use crate::operation::upload::observability::MultipartTransferSummary;
 use crate::operation::upload::observability::{
     SourceReadObservation, UploadExecutionState, UploadObservability, UploadPartTiming,
     UploadStateSnapshot,
 };
-use crate::operation::upload::request::AppendTarget;
 use crate::operation::upload::{UploadInput, UploadOutputBuilder};
 use crate::transfer::{PendingCategory, PendingCause};
-use crate::types::BucketType;
 
 /// Why multipart dispatch cannot schedule another source part.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -390,66 +389,6 @@ pub(crate) fn validate_part_checksum_has_strategy(
         });
     }
     Ok(())
-}
-
-/// An append upload the transfer cannot send as given.
-#[derive(Debug)]
-pub(crate) enum AppendViolation {
-    /// `write_offset_bytes` is set without `append(true)`.
-    OffsetWithoutAppend,
-    /// The body is a `PartStream` or has no upper bound.
-    BodyNotSinglePut,
-    /// The bucket is not an S3 Express One Zone directory bucket.
-    NotDirectoryBucket,
-}
-
-impl fmt::Display for AppendViolation {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::OffsetWithoutAppend => {
-                write!(formatter, "write_offset_bytes requires append(true)")
-            }
-            Self::BodyNotSinglePut => write!(
-                formatter,
-                "an append upload is sent as one PutObject, so its body must have a known upper \
-                 bound and must not be a PartStream"
-            ),
-            Self::NotDirectoryBucket => write!(
-                formatter,
-                "append is supported only for S3 Express One Zone directory buckets"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for AppendViolation {}
-
-/// Checks that `upload_input` sets up an append correctly, and returns whether a HeadObject is
-/// needed to read the target values it left unset. Always `Ok(false)` for an upload that is not
-/// an append.
-pub(crate) fn validate_append(
-    upload_input: &UploadInput,
-    size_hint: SizeHint,
-    mpu_only: bool,
-    bucket_type: BucketType,
-) -> Result<bool, AppendViolation> {
-    if !upload_input.append {
-        return match upload_input.write_offset_bytes {
-            Some(_) => Err(AppendViolation::OffsetWithoutAppend),
-            None => Ok(false),
-        };
-    }
-    // S3 rejects a write offset on a general purpose bucket, but an S3-compatible server may
-    // ignore the header and replace the object, so the bucket type is checked here.
-    if bucket_type != BucketType::Express {
-        return Err(AppendViolation::NotDirectoryBucket);
-    }
-    if mpu_only || size_hint.upper().is_none() {
-        return Err(AppendViolation::BodyNotSinglePut);
-    }
-    Ok(upload_input.write_offset_bytes.is_none()
-        || upload_input.if_match.is_none()
-        || upload_input.checksum_strategy.is_none())
 }
 
 /// Narrows a body's size bounds to the request's declared `content_length`.
@@ -1026,132 +965,6 @@ pub(crate) struct UploadFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::checksum::Crc32C;
-    use crate::types::ChecksumStrategy;
-
-    /// Which of the target values an append request sets.
-    #[derive(Clone, Copy)]
-    struct TargetSet {
-        offset: bool,
-        if_match: bool,
-        algorithm: bool,
-    }
-
-    fn append_input(append: Option<bool>, target: TargetSet) -> UploadInput {
-        let mut builder = UploadInput::builder()
-            .bucket("logs--use1-az4--x-s3")
-            .key("app.log")
-            .body(InputStream::from(b"line\n".to_vec()))
-            .set_append(append);
-        if target.offset {
-            builder = builder.write_offset_bytes(5);
-        }
-        if target.if_match {
-            builder = builder.if_match("\"etag\"");
-        }
-        if target.algorithm {
-            builder = builder.checksum_strategy(ChecksumStrategy::full_object(Crc32C));
-        }
-        builder.build().expect("valid upload input")
-    }
-
-    const NONE_SET: TargetSet = TargetSet {
-        offset: false,
-        if_match: false,
-        algorithm: false,
-    };
-    const ALL_SET: TargetSet = TargetSet {
-        offset: true,
-        if_match: true,
-        algorithm: true,
-    };
-
-    /// A HeadObject runs first exactly when an append leaves at least one of the offset, ETag and
-    /// algorithm unset. A regression that sends HeadObject for a fully addressed append, or skips
-    /// it for a partial one, flips one row.
-    #[test]
-    fn append_needs_head_object_unless_the_whole_target_is_set() {
-        for offset in [false, true] {
-            for if_match in [false, true] {
-                for algorithm in [false, true] {
-                    let target = TargetSet {
-                        offset,
-                        if_match,
-                        algorithm,
-                    };
-                    let head_object_first = validate_append(
-                        &append_input(Some(true), target),
-                        SizeHint::exact(5),
-                        false,
-                        BucketType::Express,
-                    )
-                    .expect("a valid append");
-                    assert_eq!(
-                        head_object_first,
-                        !(offset && if_match && algorithm),
-                        "offset={offset} if_match={if_match} algorithm={algorithm}"
-                    );
-                }
-            }
-        }
-    }
-
-    /// An upload that is not an append never sends HeadObject, whatever its other inputs.
-    #[test]
-    fn non_append_upload_needs_no_head_object() {
-        for append in [None, Some(false)] {
-            let input = append_input(append, NONE_SET);
-            assert!(
-                !validate_append(&input, SizeHint::exact(5), false, BucketType::Standard)
-                    .expect("a plain upload is valid")
-            );
-        }
-    }
-
-    /// A write offset makes S3 append, so setting one without `append(true)` is rejected rather
-    /// than silently turning a plain upload into an append.
-    #[test]
-    fn write_offset_without_append_is_rejected() {
-        let mut input = append_input(None, NONE_SET);
-        input.write_offset_bytes = Some(5);
-        assert!(matches!(
-            validate_append(&input, SizeHint::exact(5), false, BucketType::Express),
-            Err(AppendViolation::OffsetWithoutAppend)
-        ));
-    }
-
-    /// An S3-compatible server may ignore the write offset and replace the object, so an append to
-    /// a bucket that is not a directory bucket is rejected before any request.
-    #[test]
-    fn append_to_a_general_purpose_bucket_is_rejected() {
-        assert!(matches!(
-            validate_append(
-                &append_input(Some(true), ALL_SET),
-                SizeHint::exact(5),
-                false,
-                BucketType::Standard,
-            ),
-            Err(AppendViolation::NotDirectoryBucket)
-        ));
-    }
-
-    /// An append is one PutObject: a body with a known upper bound is accepted; a body with no
-    /// upper bound or a `PartStream` is rejected before any request.
-    #[test]
-    fn append_body_must_fit_one_put_object() {
-        let input = append_input(Some(true), ALL_SET);
-        let check =
-            |size_hint, mpu_only| validate_append(&input, size_hint, mpu_only, BucketType::Express);
-        assert!(check(SizeHint::exact(5), false).is_ok());
-        assert!(matches!(
-            check(SizeHint::default(), false),
-            Err(AppendViolation::BodyNotSinglePut)
-        ));
-        assert!(matches!(
-            check(SizeHint::exact(5), true),
-            Err(AppendViolation::BodyNotSinglePut)
-        ));
-    }
 
     #[test]
     fn known_and_end_of_stream_plans_close_at_their_own_boundaries() {

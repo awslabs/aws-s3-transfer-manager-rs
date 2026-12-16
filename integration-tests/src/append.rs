@@ -142,7 +142,7 @@ async fn create(t: &TmTestClient) -> UploadOutput {
 
 /// An append to a missing key with no target reads HeadObject, finds nothing, and creates the
 /// object at offset 0. The output's size is the object's size after the append.
-async fn append_creates_missing_object(target: Target) {
+async fn test_append_creates_missing_object(target: Target) {
     let t = target.connect().await;
     let (client, recorder) = recorded_client(&t);
 
@@ -159,7 +159,7 @@ async fn append_creates_missing_object(target: Target) {
 
 /// Appends that continue from the previous output's size and ETag send no HeadObject, and the
 /// object ends up holding every append in order.
-async fn chained_appends_skip_head_object(target: Target) {
+async fn test_chained_appends_skip_head_object(target: Target) {
     let t = target.connect().await;
     let first = create(&t).await;
     let (client, recorder) = recorded_client(&t);
@@ -188,7 +188,7 @@ async fn chained_appends_skip_head_object(target: Target) {
 
 /// An append with no target to an object a regular upload wrote reads the offset, ETag and
 /// algorithm from HeadObject, and lands at the object's end.
-async fn append_to_uploaded_object_reads_head_object(target: Target) {
+async fn test_append_to_uploaded_object_reads_head_object(target: Target) {
     let t = target.connect().await;
     t.put(
         KEY,
@@ -210,7 +210,7 @@ async fn append_to_uploaded_object_reads_head_object(target: Target) {
 
 /// A write offset that doesn't match HeadObject's size fails with `InputInvalid` before any
 /// PutObject, and leaves the object unchanged.
-async fn stale_offset_fails_before_put_object(target: Target) {
+async fn test_stale_offset_fails_before_put_object(target: Target) {
     let t = target.connect().await;
     create(&t).await;
     let (client, recorder) = recorded_client(&t);
@@ -225,7 +225,7 @@ async fn stale_offset_fails_before_put_object(target: Target) {
 
 /// A full target with an ETag the object no longer has is sent as is, and S3 rejects the
 /// PutObject with `PreconditionFailed`, leaving the object unchanged.
-async fn stale_etag_fails_put_object(target: Target) {
+async fn test_stale_etag_fails_put_object(target: Target) {
     let t = target.connect().await;
     let first = create(&t).await;
     let stale_etag = first.e_tag().expect("append output has an ETag").to_owned();
@@ -249,7 +249,7 @@ async fn stale_etag_fails_put_object(target: Target) {
 
 /// An algorithm that doesn't match the object's, with the rest of the target unset, fails with
 /// `InputInvalid` before any PutObject.
-async fn algorithm_mismatch_fails_before_put_object(target: Target) {
+async fn test_algorithm_mismatch_fails_before_put_object(target: Target) {
     let t = target.connect().await;
     create(&t).await;
     let (client, recorder) = recorded_client(&t);
@@ -267,7 +267,7 @@ async fn algorithm_mismatch_fails_before_put_object(target: Target) {
 
 /// A full target whose algorithm doesn't match the object's is sent as is, and S3 rejects the
 /// PutObject with `InvalidRequest`, leaving the object unchanged.
-async fn algorithm_mismatch_fails_put_object(target: Target) {
+async fn test_algorithm_mismatch_fails_put_object(target: Target) {
     let t = target.connect().await;
     let first = create(&t).await;
     let (client, recorder) = recorded_client(&t);
@@ -289,7 +289,7 @@ async fn algorithm_mismatch_fails_put_object(target: Target) {
 /// An append to a general purpose bucket fails with `InputInvalid` before any request is sent.
 /// An S3-compatible server could ignore the write offset and replace the object, so the transfer
 /// manager doesn't rely on the server to reject it.
-async fn general_purpose_bucket_is_rejected(target: Target) {
+async fn test_general_purpose_bucket_is_rejected(target: Target) {
     let t = target.connect().await;
     let (client, recorder) = recorded_client(&t);
 
@@ -310,7 +310,7 @@ async fn general_purpose_bucket_is_rejected(target: Target) {
 /// An expected value set on `checksum_strategy` is sent as the checksum of this append's data.
 /// The correct value succeeds; a value of other bytes fails with `BadDigest` and leaves the
 /// object unchanged.
-async fn expected_value_checks_the_appended_data(target: Target) {
+async fn test_expected_value_checks_the_appended_data(target: Target) {
     let t = target.connect().await;
     create(&t).await;
     let (client, _) = recorded_client(&t);
@@ -331,7 +331,7 @@ async fn expected_value_checks_the_appended_data(target: Target) {
 
 /// An append from a file body (`InputStream::from_path`) sends the file's bytes, which land at the
 /// object's end.
-async fn file_body_append(target: Target) {
+async fn test_file_body_append(target: Target) {
     let t = target.connect().await;
     create(&t).await;
     let (client, _) = recorded_client(&t);
@@ -359,7 +359,7 @@ async fn file_body_append(target: Target) {
 /// retry is rejected; which code the server reports depends on which check it runs first. The
 /// append's bytes are stored once and the upload still fails: the caller sees an error for data
 /// that landed.
-async fn retry_after_applied_append_fails(target: Target) {
+async fn test_retry_after_applied_append_fails(target: Target) {
     let t = target
         .connect_mock_configured(None, |b| {
             b.timeout_config(
@@ -403,15 +403,15 @@ async fn retry_after_applied_append_fails(target: Target) {
 }
 
 target_tests! {
-    expected_value_checks_the_appended_data: [mock_express, real_express];
-    file_body_append: [mock_express, real_express];
-    retry_after_applied_append_fails: [mock_express];
-    append_creates_missing_object: [mock_express, real_express];
-    chained_appends_skip_head_object: [mock_express, real_express];
-    append_to_uploaded_object_reads_head_object: [mock_express, real_express];
-    stale_offset_fails_before_put_object: [mock_express, real_express];
-    stale_etag_fails_put_object: [mock_express, real_express];
-    algorithm_mismatch_fails_before_put_object: [mock_express, real_express];
-    algorithm_mismatch_fails_put_object: [mock_express, real_express];
-    general_purpose_bucket_is_rejected: [mock_gp, real_gp];
+    test_expected_value_checks_the_appended_data: [mock_express, real_express];
+    test_file_body_append: [mock_express, real_express];
+    test_retry_after_applied_append_fails: [mock_express];
+    test_append_creates_missing_object: [mock_express, real_express];
+    test_chained_appends_skip_head_object: [mock_express, real_express];
+    test_append_to_uploaded_object_reads_head_object: [mock_express, real_express];
+    test_stale_offset_fails_before_put_object: [mock_express, real_express];
+    test_stale_etag_fails_put_object: [mock_express, real_express];
+    test_algorithm_mismatch_fails_before_put_object: [mock_express, real_express];
+    test_algorithm_mismatch_fails_put_object: [mock_express, real_express];
+    test_general_purpose_bucket_is_rejected: [mock_gp, real_gp];
 }

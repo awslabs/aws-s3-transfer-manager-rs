@@ -40,6 +40,7 @@
 pub mod builders;
 mod request;
 
+mod append;
 mod context;
 pub(crate) mod file_body;
 mod handle;

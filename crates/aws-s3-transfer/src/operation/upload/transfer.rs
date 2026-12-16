@@ -46,8 +46,12 @@ use crate::error::{Error, ErrorKind};
 use crate::io::part_reader::{Builder as PartReaderBuilder, PartReadStart};
 use crate::io::{InputStream, PartData, SizeHint};
 use crate::operation::checksum_members::ChecksumMembers;
+use crate::operation::upload::append::{
+    append_target_from_head, apply_append_target, copy_fields_to_head_object_request,
+    validate_append, AppendTarget,
+};
 use crate::operation::upload::context::{
-    apply_content_length, validate_append, validate_composite_expected_value_for_multipart,
+    apply_content_length, validate_composite_expected_value_for_multipart,
     validate_content_md5_for_multipart, validate_distinct_part_numbers,
     validate_part_checksum_has_strategy, validate_part_number, validate_size_hint,
     AbortMpuProgress, MultipartCompletion, PartPlan, PartReadWake, PartTransferState,
@@ -61,15 +65,12 @@ use crate::operation::upload::observability::{
 };
 use crate::operation::upload::part_body;
 use crate::operation::upload::request::{
-    apply_append_target, copy_fields_to_head_object_request, copy_fields_to_mpu_request,
-    copy_fields_to_upload_part_request, AppendTarget,
+    copy_fields_to_mpu_request, copy_fields_to_upload_part_request,
 };
 use crate::operation::upload::{UploadInput, UploadOutput, UploadOutputBuilder};
 use crate::telemetry::TARGET_TRANSFER_UPLOAD;
 use crate::transfer::{IoRequest, PendingCause, PollWork, Transfer, TransferContext, WorkOutcome};
-use crate::types::{
-    AbortOutcome, AbortedUpload, BucketType, ChecksumStrategy, FailedMultipartUploadPolicy,
-};
+use crate::types::{AbortOutcome, AbortedUpload, BucketType, FailedMultipartUploadPolicy};
 
 /// Upload-specific work data.
 ///
@@ -2040,93 +2041,6 @@ fn snapshot_state(state: &UploadState) -> UploadStateSnapshot {
     }
 }
 
-/// Returns the append target from the request and HeadObject's `result`, filling the values the
-/// request left unset from the object. A set value that differs from the object, or a non-zero
-/// offset or an `If-Match` for a missing object, fails with `ErrorKind::InputInvalid`. A missing
-/// object (`NotFound`) is otherwise created at offset 0 with no ETag.
-fn append_target_from_head(
-    request: &UploadInput,
-    result: Result<aws_sdk_s3::operation::head_object::HeadObjectOutput, Error>,
-) -> Result<AppendTarget, Error> {
-    // The HeadObject request ID goes into input errors so the request can be traced.
-    let (head, request_id) = match result {
-        Ok(head) => {
-            let head = crate::sdk_v1::object_metadata_from_head_object(&head);
-            let request_id = head.request_id().map(str::to_owned);
-            (Some(head), request_id)
-        }
-        Err(error) if error.code() == Some("NotFound") => {
-            (None, error.request_id().map(str::to_owned))
-        }
-        Err(error) => return Err(error),
-    };
-    let request_id = request_id.as_deref().unwrap_or("unknown");
-    let default_algorithm = || ChecksumStrategy::default().algorithm().clone();
-
-    // The object's size, ETag and algorithm. A missing object has none of them; an existing one
-    // without a stored checksum is treated as CRC64NVME.
-    let (size, e_tag, algorithm) = match &head {
-        Some(head) => (
-            head.content_length().ok_or_else(|| {
-                crate::error::invalid_service_response_ids(
-                    "HeadObject",
-                    head.request_id(),
-                    head.extended_request_id(),
-                    None,
-                    "HeadObject response has no Content-Length",
-                )
-            })?,
-            head.e_tag(),
-            Some(
-                head.stored_checksum()
-                    .map_or_else(default_algorithm, |(algorithm, _)| algorithm),
-            ),
-        ),
-        None => (0, None, None),
-    };
-    let requested = request
-        .checksum_strategy()
-        .map(|strategy| strategy.algorithm());
-
-    let mismatch = |field: &str, set: &dyn std::fmt::Debug, found: &dyn std::fmt::Debug| {
-        Err(crate::error::invalid_input(format!(
-            "append {field} {set:?} does not match the object's {found:?} \
-             (HeadObject request ID {request_id})"
-        )))
-    };
-    let offset_mismatch = request
-        .write_offset_bytes()
-        .filter(|&offset| offset != size);
-    let if_match_mismatch = request
-        .if_match()
-        .filter(|&if_match| e_tag != Some(if_match));
-    if head.is_none() && (offset_mismatch.is_some() || if_match_mismatch.is_some()) {
-        return Err(crate::error::invalid_input(format!(
-            "append sets write_offset_bytes or if_match for an object that does not exist \
-             (HeadObject request ID {request_id})"
-        )));
-    }
-    if let Some(offset) = offset_mismatch {
-        return mismatch("write_offset_bytes", &offset, &size);
-    }
-    if let Some(if_match) = if_match_mismatch {
-        return mismatch("if_match", &if_match, &e_tag);
-    }
-    if let (Some(requested), Some(object)) = (requested, &algorithm) {
-        if requested != object {
-            return mismatch("checksum algorithm", requested, object);
-        }
-    }
-
-    Ok(AppendTarget {
-        write_offset_bytes: size,
-        e_tag: e_tag.map(str::to_owned),
-        checksum_algorithm: algorithm
-            .or_else(|| requested.cloned())
-            .unwrap_or_else(default_algorithm),
-    })
-}
-
 /// Moves a fully drained multipart transfer into its completion phase.
 ///
 /// The state replacement elects exactly one caller even when source EOF and a network completion
@@ -2979,7 +2893,7 @@ mod tests {
     /// returned. PutObject has no algorithm member, so a regression leaves it unset.
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
-    async fn put_object_output_reports_the_returned_checksum_algorithm() {
+    async fn test_put_object_output_reports_the_returned_checksum_algorithm() {
         use aws_sdk_s3::operation::put_object::PutObjectOutput;
         let put_object = mock!(aws_sdk_s3::Client::put_object).then_output(|| {
             PutObjectOutput::builder()
@@ -4410,137 +4324,8 @@ mod tests {
         assert_eq!(multipart_part_size(8 * 1024 * 1024, size_hint), None);
     }
 
-    use aws_sdk_s3::operation::head_object::HeadObjectOutput;
+    use crate::operation::upload::append::test_util::{append_request, head_object_output};
     use aws_sdk_s3::operation::put_object::PutObjectOutput;
-
-    /// A directory bucket name: append is accepted only for directory buckets.
-    const APPEND_BUCKET: &str = "logs--use1-az4--x-s3";
-
-    /// An append of `world` to `APPEND_BUCKET` with no target set.
-    fn append_request() -> crate::operation::upload::UploadInputBuilder {
-        UploadInput::builder()
-            .bucket(APPEND_BUCKET)
-            .key("app.log")
-            .append(true)
-            .body(InputStream::from(b"world".to_vec()))
-    }
-
-    /// HeadObject's answer for a `size`-byte object with ETag `e_tag` and a CRC32C checksum.
-    fn head_object_output(size: i64, e_tag: &str) -> HeadObjectOutput {
-        HeadObjectOutput::builder()
-            .content_length(size)
-            .e_tag(e_tag)
-            .checksum_crc32_c("AAAAAA==")
-            .build()
-    }
-
-    fn target_from(
-        request: crate::operation::upload::UploadInputBuilder,
-        head: Result<HeadObjectOutput, Error>,
-    ) -> Result<AppendTarget, Error> {
-        append_target_from_head(&request.build().expect("valid upload input"), head)
-    }
-
-    fn assert_input_invalid(result: Result<AppendTarget, Error>) {
-        let error = result.expect_err("the request does not match the object");
-        assert_eq!(error.kind(), &crate::error::ErrorKind::InputInvalid);
-        assert_eq!(error.code(), None);
-    }
-
-    /// With no target set, the offset, `If-Match` and algorithm all come from HeadObject: the
-    /// object's size, its ETag and the algorithm of its stored checksum.
-    #[test]
-    fn append_target_takes_unset_values_from_the_object() {
-        let target = target_from(append_request(), Ok(head_object_output(5, "\"e1\"")))
-            .expect("target resolves");
-        assert_eq!(target.write_offset_bytes, 5);
-        assert_eq!(target.e_tag.as_deref(), Some("\"e1\""));
-        assert_eq!(target.checksum_algorithm, ChecksumAlgorithm::Crc32C);
-    }
-
-    /// A value the request set that matches the object is kept, and the rest are filled in.
-    #[test]
-    fn append_target_keeps_set_values_that_match_the_object() {
-        let request = append_request().write_offset_bytes(5).checksum_strategy(
-            crate::types::ChecksumStrategy::full_object(crate::types::checksum::Crc32C),
-        );
-        let target =
-            target_from(request, Ok(head_object_output(5, "\"e1\""))).expect("target resolves");
-        assert_eq!(target.write_offset_bytes, 5);
-        assert_eq!(target.e_tag.as_deref(), Some("\"e1\""));
-        assert_eq!(target.checksum_algorithm, ChecksumAlgorithm::Crc32C);
-    }
-
-    /// Each set value that differs from the object is an input error, raised before PutObject is
-    /// sent, not an S3 error.
-    #[test]
-    fn append_target_rejects_each_set_value_that_differs_from_the_object() {
-        let object = || Ok(head_object_output(5, "\"e1\""));
-        assert_input_invalid(target_from(
-            append_request().write_offset_bytes(4),
-            object(),
-        ));
-        assert_input_invalid(target_from(append_request().if_match("\"e0\""), object()));
-        assert_input_invalid(target_from(
-            append_request().checksum_strategy(crate::types::ChecksumStrategy::full_object(
-                crate::types::checksum::Crc32,
-            )),
-            object(),
-        ));
-    }
-
-    /// A missing object is created by the append: offset 0, no `If-Match`, and the request's
-    /// algorithm, or the transfer manager's default algorithm when the request sets none.
-    #[test]
-    fn append_target_for_a_missing_object_creates_it() {
-        let missing = || Err(Error::test_service_error("NotFound"));
-        let target = target_from(append_request(), missing()).expect("target resolves");
-        assert_eq!(target.write_offset_bytes, 0);
-        assert_eq!(target.e_tag, None);
-        assert_eq!(
-            &target.checksum_algorithm,
-            crate::types::ChecksumStrategy::default().algorithm()
-        );
-
-        let request = append_request().checksum_strategy(
-            crate::types::ChecksumStrategy::full_object(crate::types::checksum::Crc32C),
-        );
-        let target = target_from(request, missing()).expect("target resolves");
-        assert_eq!(target.checksum_algorithm, ChecksumAlgorithm::Crc32C);
-    }
-
-    /// A request that expects an existing object, by a non-zero offset or an `If-Match`, fails
-    /// as an input error when the object is missing, instead of creating it.
-    #[test]
-    fn append_target_for_a_missing_object_rejects_an_offset_or_etag() {
-        let missing = || Err(Error::test_service_error("NotFound"));
-        assert_input_invalid(target_from(
-            append_request().write_offset_bytes(5),
-            missing(),
-        ));
-        assert_input_invalid(target_from(append_request().if_match("\"e1\""), missing()));
-    }
-
-    /// A HeadObject response without `Content-Length` gives no offset to append at, so it fails
-    /// instead of appending at offset 0 over an existing object.
-    #[test]
-    fn append_target_rejects_a_head_object_without_content_length() {
-        let head = HeadObjectOutput::builder().e_tag("\"e1\"").build();
-        let error = target_from(append_request(), Ok(head)).expect_err("no size to append at");
-        assert_eq!(error.kind(), &crate::error::ErrorKind::ServiceError);
-        assert_eq!(error.code(), None);
-    }
-
-    /// A HeadObject failure other than a missing object is returned unchanged.
-    #[test]
-    fn append_target_returns_other_head_object_errors_unchanged() {
-        let error = target_from(
-            append_request(),
-            Err(Error::test_service_error("AccessDenied")),
-        )
-        .expect_err("HeadObject failed");
-        assert_eq!(error.code(), Some("AccessDenied"));
-    }
 
     fn create_append_transfer(s3_client: aws_sdk_s3::Client, input: UploadInput) -> UploadTransfer {
         let handle = crate::client::Handle::test_handle_tokio(
@@ -4576,7 +4361,7 @@ mod tests {
     /// `If-Match` and algorithm. No HeadObject is sent.
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
-    async fn append_with_full_target_sends_only_put_object() {
+    async fn test_append_with_full_target_sends_only_put_object() {
         let head_object = head_object_ok(5, "\"e1\"");
         let put_object = append_put_object(5, "\"e1\"");
         let transfer = create_append_transfer(
@@ -4615,7 +4400,7 @@ mod tests {
     /// PutObject with the object's size, ETag and algorithm.
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
-    async fn append_without_target_sends_head_object_then_put_object() {
+    async fn test_append_without_target_sends_head_object_then_put_object() {
         let head_object = head_object_ok(5, "\"e1\"");
         let put_object = append_put_object(5, "\"e1\"");
         let transfer = create_append_transfer(
@@ -4658,7 +4443,7 @@ mod tests {
     /// PutObject is never sent.
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
-    async fn append_target_mismatch_sends_no_put_object() {
+    async fn test_append_target_mismatch_sends_no_put_object() {
         let head_object = head_object_ok(5, "\"e1\"");
         let put_object = append_put_object(4, "\"e1\"");
         let transfer = create_append_transfer(
@@ -4686,7 +4471,7 @@ mod tests {
     /// was created on S3, so there is nothing to clean up.
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
-    async fn append_aborted_during_head_object_sends_no_put_object() {
+    async fn test_append_aborted_during_head_object_sends_no_put_object() {
         let head_object = head_object_ok(5, "\"e1\"");
         let put_object = append_put_object(5, "\"e1\"");
         let transfer = create_append_transfer(
@@ -4714,7 +4499,7 @@ mod tests {
     /// `AppendTargetResolved` after the abort fails the call count.
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
-    async fn append_aborted_after_head_object_sends_no_put_object() {
+    async fn test_append_aborted_after_head_object_sends_no_put_object() {
         let head_object = head_object_ok(5, "\"e1\"");
         let put_object = append_put_object(5, "\"e1\"");
         let transfer = create_append_transfer(
@@ -4747,7 +4532,7 @@ mod tests {
     /// even though the abort token is cancelled.
     #[cfg_attr(miri, ignore)]
     #[tokio::test]
-    async fn head_object_returning_after_the_upload_ended_sends_no_put_object() {
+    async fn test_head_object_returning_after_the_upload_ended_sends_no_put_object() {
         let head_object = head_object_ok(5, "\"e1\"");
         let put_object = append_put_object(5, "\"e1\"");
         let transfer = create_append_transfer(

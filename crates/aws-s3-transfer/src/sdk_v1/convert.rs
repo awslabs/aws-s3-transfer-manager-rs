@@ -345,6 +345,19 @@ pub(crate) fn copy_upload_input_fields_to_abort_multipart_upload(
         .set_request_payer(input.request_payer.as_ref().map(request_payer_to_sdk))
         .set_expected_bucket_owner(input.expected_bucket_owner.to_owned())
 }
+pub(crate) fn copy_upload_input_fields_to_head_object(
+    input: &crate::model::UploadInput,
+    builder: ::aws_sdk_s3::operation::head_object::builders::HeadObjectFluentBuilder,
+) -> ::aws_sdk_s3::operation::head_object::builders::HeadObjectFluentBuilder {
+    builder
+        .set_bucket(input.bucket.to_owned())
+        .set_key(input.key.to_owned())
+        .set_sse_customer_algorithm(input.sse_customer_algorithm.to_owned())
+        .set_sse_customer_key(input.sse_customer_key.to_owned())
+        .set_sse_customer_key_md5(input.sse_customer_key_md5.to_owned())
+        .set_request_payer(input.request_payer.as_ref().map(request_payer_to_sdk))
+        .set_expected_bucket_owner(input.expected_bucket_owner.to_owned())
+}
 pub(crate) fn copy_download_input_fields_to_get_object(
     input: &crate::model::DownloadInput,
     builder: ::aws_sdk_s3::operation::get_object::builders::GetObjectFluentBuilder,
