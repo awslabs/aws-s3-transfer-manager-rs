@@ -97,7 +97,7 @@ async fn path_many_parts_intact(target: Target) {
     let source = tempfile::NamedTempFile::new().expect("create upload source");
     write_object_file(source.path(), SEED, object.len);
 
-    let (client, recorder) = recorded_client(&t);
+    let (client, _recorder) = recorded_client(&t);
     client
         .upload()
         .bucket(t.bucket())
@@ -109,8 +109,9 @@ async fn path_many_parts_intact(target: Target) {
         .await
         .expect("upload");
 
+    // The stored part count is checked rather than the UploadPart attempts: a part the
+    // backend fails transiently is retried, so the attempts can exceed the parts.
     let parts = object.stored_part_sizes().len();
-    assert_eq!(recorder.count("UploadPart"), parts);
     assert_eq!(t.head_part(KEY, 1).await.parts_count(), Some(parts as i32));
     assert_eq!(
         stored_checksum(&t, KEY).await,
