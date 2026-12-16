@@ -114,9 +114,13 @@ fn assert_input_invalid(error: &aws_s3_transfer::error::Error) {
         "unexpected error: {}",
         describe_error(error)
     );
+    // The message is the error's source; `Display` of the error itself is only its kind.
+    let source = std::error::Error::source(error)
+        .map(ToString::to_string)
+        .unwrap_or_default();
     assert!(
-        error.to_string().contains("HeadObject request ID"),
-        "input error does not name the HeadObject request: {error}"
+        source.contains("HeadObject request ID"),
+        "input error does not name the HeadObject request: {source:?}"
     );
 }
 
