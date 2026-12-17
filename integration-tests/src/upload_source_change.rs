@@ -89,6 +89,8 @@ enum Operation {
     PutObject,
     CreateMultipartUpload,
     UploadPart,
+    /// The `UploadPart` with this part number.
+    UploadPartNumber(i32),
 }
 
 impl Operation {
@@ -104,6 +106,9 @@ impl Operation {
                 input.downcast_ref::<CreateMultipartUploadInput>().is_some()
             }
             Operation::UploadPart => input.downcast_ref::<UploadPartInput>().is_some(),
+            Operation::UploadPartNumber(number) => input
+                .downcast_ref::<UploadPartInput>()
+                .is_some_and(|input| input.part_number() == Some(number)),
         }
     }
 }
@@ -234,23 +239,6 @@ async fn single_put_fails_when_the_source_changes(target: Target) {
     t.shutdown().await;
 }
 
-/// A single PUT of an empty file that grows after the transfer manager opened it fails with
-/// `IOError`, and nothing is stored. An empty body reads nothing, so it checks the file when the
-/// request is sent.
-async fn single_put_of_an_empty_file_fails_when_it_grows(target: Target) {
-    let t = target.connect().await;
-    let source = tempfile::NamedTempFile::new().expect("create upload source");
-    let change = Change::Grow;
-    let (client, recorder) = client(&t, Operation::PutObject, source.path(), change);
-
-    let error = upload_expecting_failure(&t, &client, source.path(), change).await;
-
-    assert_source_changed(&error, source.path(), change);
-    assert_eq!(recorder.count("PutObject"), 1, "PutObject attempts");
-    assert_nothing_stored(&t, KEY).await;
-    t.shutdown().await;
-}
-
 /// A multipart upload from a file that grows, shrinks or is rewritten after its first part was
 /// read fails with `IOError`, sends no `CompleteMultipartUpload`, aborts the upload once, and
 /// stores nothing.
@@ -276,11 +264,13 @@ async fn multipart_fails_when_the_source_changes(target: Target) {
     t.shutdown().await;
 }
 
-/// A multipart upload from a file that grows, shrinks or is rewritten after the `InputStream` was
-/// built, and before the transfer manager opened it, fails with `IOError` and aborts the upload.
-async fn multipart_fails_when_the_source_changes_before_the_upload_opens_it(target: Target) {
+/// A multipart upload from a file that grows or shrinks after the `InputStream` was built, and
+/// before the transfer manager opened it, fails with `IOError` and aborts the upload. The length
+/// was taken from the file's size, so it no longer matches. A same-size rewrite at this point
+/// doesn't fail: the upload reads the file as it is when opened.
+async fn multipart_fails_when_the_source_size_changes_before_the_upload_opens_it(target: Target) {
     let t = target.connect().await;
-    for change in Change::ALL {
+    for change in [Change::Grow, Change::Shrink] {
         let source = tempfile::NamedTempFile::new().expect("create upload source");
         write_object_file(source.path(), 0x5543_0003, MULTIPART_LEN);
         // The file is opened after CreateMultipartUpload returns.
@@ -297,14 +287,37 @@ async fn multipart_fails_when_the_source_changes_before_the_upload_opens_it(targ
     t.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn single_put_fails_when_the_source_changes_mock_gp() {
-    single_put_fails_when_the_source_changes(Target::mock_gp()).await;
+/// A multipart upload from a file that grows, shrinks or is rewritten after its last part was read
+/// sends every part, then fails with `IOError` before `CompleteMultipartUpload`, aborts the upload,
+/// and stores nothing. Only the check before completion sees this change.
+async fn multipart_fails_when_the_source_changes_after_the_last_part_is_read(target: Target) {
+    let t = target.connect().await;
+    let parts = MULTIPART_LEN / PART_SIZE;
+    for change in Change::ALL {
+        let source = tempfile::NamedTempFile::new().expect("create upload source");
+        write_object_file(source.path(), 0x5543_0004, MULTIPART_LEN);
+        // With one request at a time, the last part is read before its UploadPart starts.
+        let last_part = Operation::UploadPartNumber(parts as i32);
+        let (client, recorder) = client(&t, last_part, source.path(), change);
+
+        let error = upload_expecting_failure(&t, &client, source.path(), change).await;
+
+        assert_source_changed(&error, source.path(), change);
+        assert_eq!(
+            recorder.count("UploadPart") as u64,
+            parts,
+            "{change:?}: every part is sent"
+        );
+        assert_eq!(recorder.count("CompleteMultipartUpload"), 0, "{change:?}");
+        assert_eq!(recorder.count("AbortMultipartUpload"), 1, "{change:?}");
+        assert_nothing_stored(&t, KEY).await;
+    }
+    t.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn single_put_of_an_empty_file_fails_when_it_grows_mock_gp() {
-    single_put_of_an_empty_file_fails_when_it_grows(Target::mock_gp()).await;
+async fn single_put_fails_when_the_source_changes_mock_gp() {
+    single_put_fails_when_the_source_changes(Target::mock_gp()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -313,6 +326,12 @@ async fn multipart_fails_when_the_source_changes_mock_gp() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn multipart_fails_when_the_source_changes_before_the_upload_opens_it_mock_gp() {
-    multipart_fails_when_the_source_changes_before_the_upload_opens_it(Target::mock_gp()).await;
+async fn multipart_fails_when_the_source_size_changes_before_the_upload_opens_it_mock_gp() {
+    multipart_fails_when_the_source_size_changes_before_the_upload_opens_it(Target::mock_gp())
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn multipart_fails_when_the_source_changes_after_the_last_part_is_read_mock_gp() {
+    multipart_fails_when_the_source_changes_after_the_last_part_is_read(Target::mock_gp()).await;
 }

@@ -22,8 +22,8 @@
 //! [`Handle`] identifies the file a path names, so that two paths can be
 //! compared. [`open_without_blocking`] opens a file without waiting for a
 //! FIFO writer, and [`restore_blocking`] clears that mode on the handle.
-//! [`FileSnapshot`] records an upload source's size and modification time so
-//! that a change during the upload can be detected.
+//! [`FileHandle`] is an open upload source that reports a change to the file
+//! made after it was opened.
 //!
 //! The `_async` helpers keep blocking filesystem calls off async worker
 //! threads: natively through `tokio::fs` or tokio's blocking pool, and inline
@@ -215,44 +215,90 @@ fn read_exact_at_unix(file: &File, dst: &mut [MaybeUninit<u8>], offset: u64) -> 
     })
 }
 
-/// The size and modification time of an upload source when it was opened.
+/// An open upload source, with its size and modification time when it was
+/// opened.
 ///
-/// A later sample of the same open file that differs means the file was
-/// written, truncated or extended during the upload. Renaming or replacing the
-/// path doesn't change the open file, so it isn't reported. The modification
-/// time is compared only when the platform reported one at the start. A write
-/// that changes neither the size nor, within the filesystem's timestamp
-/// resolution, the modification time is not detected.
+/// [`validate`](Self::validate) reports a write, truncation or extension of the
+/// open file since then. Renaming or replacing the path doesn't change the open
+/// file, so it isn't reported. A write that changes neither the size nor,
+/// within the filesystem's timestamp resolution, the modification time is not
+/// detected.
+#[derive(Debug)]
+pub(crate) struct FileHandle {
+    file: File,
+    /// Taken from the same `fstat` as the open's file-type check.
+    snapshot: FileSnapshot,
+}
+
+impl FileHandle {
+    /// Wraps the opened `file`, recording the size and modification time in
+    /// `metadata`, which must have been read from `file`.
+    pub(crate) fn new(file: File, metadata: &std::fs::Metadata) -> Self {
+        Self {
+            file,
+            snapshot: FileSnapshot::from_metadata(metadata),
+        }
+    }
+
+    /// Returns the file's size in bytes when it was opened.
+    pub(crate) fn len_at_open(&self) -> u64 {
+        self.snapshot.len
+    }
+
+    /// Fills `dst` from the file starting at `offset`, as [`read_exact_at`].
+    ///
+    /// A read that fails because the file changed, such as a read past the end
+    /// of a file that shrank, reports the change instead of the read error.
+    pub(crate) fn read_exact_at(&self, dst: &mut PartBuffer, offset: u64) -> io::Result<()> {
+        read_exact_at(&self.file, dst, offset).map_err(|error| self.change_or(error))
+    }
+
+    /// Returns an error when the file no longer has the size and modification
+    /// time it had when it was opened, or when its metadata cannot be read.
+    /// Costs one `fstat`.
+    pub(crate) fn validate(&self) -> io::Result<()> {
+        self.snapshot.check_unchanged(&self.file)
+    }
+
+    /// Returns the change when the file no longer matches its snapshot, and
+    /// `error` otherwise.
+    ///
+    /// A file that shrinks fails the next read with
+    /// [`io::ErrorKind::UnexpectedEof`], which doesn't say that the file
+    /// changed. Reporting the change instead gives the same error as the check
+    /// after a read, whether the file shrank, grew or was rewritten. It also
+    /// keeps a single PUT of a file that shrank an `IOError`: the upload
+    /// recognizes the change through the SDK's dispatch failure, where a plain
+    /// read error would be reported as a `ServiceError`.
+    fn change_or(&self, error: io::Error) -> io::Error {
+        match self.validate() {
+            Err(changed) => changed,
+            Ok(()) => error,
+        }
+    }
+}
+
+/// The size and modification time of a file at one point in time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FileSnapshot {
+struct FileSnapshot {
     len: u64,
     modified: Option<SystemTime>,
 }
 
 impl FileSnapshot {
     /// Records the size and modification time in `metadata`.
-    pub(crate) fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+    fn from_metadata(metadata: &std::fs::Metadata) -> Self {
         Self {
             len: metadata.len(),
             modified: metadata.modified().ok(),
         }
     }
 
-    /// Returns the recorded size in bytes.
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> u64 {
-        self.len
-    }
-
-    /// Returns an error when `file` no longer has the recorded size or
-    /// modification time, or when its metadata cannot be read.
-    pub(crate) fn check_unchanged(&self, file: &File) -> io::Result<()> {
-        self.check_matches(&Self::from_metadata(&file.metadata()?))
-    }
-
-    /// Returns an error when `current` has a different size, or a different
-    /// modification time when this snapshot recorded one.
-    pub(crate) fn check_matches(&self, current: &FileSnapshot) -> io::Result<()> {
+    /// Returns an error when `file` has a different size, or a different
+    /// modification time when this snapshot recorded one, or when its metadata
+    /// cannot be read.
+    fn check_unchanged(&self, file: &File) -> io::Result<()> {
+        let current = Self::from_metadata(&file.metadata()?);
         if current.len != self.len {
             return Err(source_changed_size(self.len, current.len));
         }
@@ -260,18 +306,6 @@ impl FileSnapshot {
             return Err(source_changed("its modification time changed".to_owned()));
         }
         Ok(())
-    }
-
-    /// Returns the error for a failed read of `file`: the change, when `file`
-    /// no longer matches the snapshot, and otherwise `error`.
-    ///
-    /// A read past the end of a file that shrank fails before the check after
-    /// the read runs. This reports it as the change that caused it.
-    pub(crate) fn read_error(&self, file: &File, error: io::Error) -> io::Error {
-        match self.check_unchanged(file) {
-            Err(changed) => changed,
-            Ok(()) => error,
-        }
     }
 }
 
@@ -939,37 +973,43 @@ mod tests {
             .unwrap()
     }
 
-    fn snapshot_of(file: &File) -> FileSnapshot {
-        FileSnapshot::from_metadata(&file.metadata().unwrap())
+    /// Opens `path` as an upload source.
+    fn open_handle(path: &Path) -> FileHandle {
+        let file = File::open(path).unwrap();
+        let metadata = file.metadata().unwrap();
+        FileHandle::new(file, &metadata)
     }
 
-    /// Sets the modification time of `file` to `seconds` after the epoch.
-    fn set_modified(file: &File, seconds: u64) {
-        file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+    /// Sets the modification time of the file at `path` to `seconds` after the
+    /// epoch.
+    fn set_modified(path: &Path, seconds: u64) {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
             .unwrap();
     }
 
     #[test]
-    fn file_snapshot_accepts_an_unchanged_file() {
+    fn file_handle_accepts_an_unchanged_file() {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(tmp.path(), b"contents").unwrap();
-        let file = File::open(tmp.path()).unwrap();
-        let snapshot = snapshot_of(&file);
-        assert_eq!(snapshot.len(), 8);
-        snapshot.check_unchanged(&file).unwrap();
+        let handle = open_handle(tmp.path());
+        assert_eq!(handle.len_at_open(), 8);
+        handle.validate().unwrap();
     }
 
     #[test]
-    fn file_snapshot_rejects_growth_and_truncation() {
+    fn file_handle_rejects_growth_and_truncation() {
         for contents in [&b"contents and more"[..], &b"cont"[..]] {
             let tmp = tempfile::NamedTempFile::new().unwrap();
             std::fs::write(tmp.path(), b"contents").unwrap();
-            let file = File::open(tmp.path()).unwrap();
-            let snapshot = snapshot_of(&file);
+            let handle = open_handle(tmp.path());
 
             std::fs::write(tmp.path(), contents).unwrap();
 
-            let error = snapshot.check_unchanged(&file).unwrap_err();
+            let error = handle.validate().unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
             assert!(
                 error
@@ -981,25 +1021,40 @@ mod tests {
     }
 
     #[test]
-    fn file_snapshot_rejects_a_same_size_rewrite() {
+    fn file_handle_rejects_a_same_size_rewrite() {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(tmp.path(), b"original").unwrap();
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(tmp.path())
-            .unwrap();
-        set_modified(&file, 1_000_000);
-        let snapshot = snapshot_of(&file);
+        set_modified(tmp.path(), 1_000_000);
+        let handle = open_handle(tmp.path());
 
         // The same size, with a later modification time set explicitly so the
         // test does not depend on the filesystem's timestamp resolution.
         std::fs::write(tmp.path(), b"replaced").unwrap();
-        set_modified(&file, 2_000_000);
+        set_modified(tmp.path(), 2_000_000);
 
-        let error = snapshot.check_unchanged(&file).unwrap_err();
+        let error = handle.validate().unwrap_err();
         assert!(
             error.to_string().contains("modification time changed"),
+            "{error}"
+        );
+    }
+
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn file_handle_reports_a_short_read_from_a_shrunk_file_as_the_change() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(tmp.path(), b"contents").unwrap();
+        let handle = open_handle(tmp.path());
+        std::fs::write(tmp.path(), b"cont").unwrap();
+
+        let pool = test_pool();
+        let mut buffer = PartBuffer::new(&pool, 8);
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(buffer.poll_acquire(&mut cx, 8).is_ready());
+        let error = handle.read_exact_at(&mut buffer, 0).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            error.to_string().contains("size changed from 8 to 4 bytes"),
             "{error}"
         );
     }
@@ -1027,18 +1082,17 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn file_snapshot_follows_the_open_file_when_the_path_is_replaced() {
+    fn file_handle_follows_the_open_file_when_the_path_is_replaced() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("source");
         let replacement = directory.path().join("replacement");
         std::fs::write(&path, b"original").unwrap();
-        let file = File::open(&path).unwrap();
-        let snapshot = snapshot_of(&file);
+        let handle = open_handle(&path);
 
         std::fs::write(&replacement, b"a longer replacement").unwrap();
         std::fs::rename(&replacement, &path).unwrap();
 
-        snapshot.check_unchanged(&file).unwrap();
+        handle.validate().unwrap();
     }
 
     fn buf_prefix(buf: &impl Buf, limit: usize) -> Vec<u8> {

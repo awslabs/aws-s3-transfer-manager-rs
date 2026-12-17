@@ -82,14 +82,13 @@ impl InputStream {
     /// the same bytes.
     ///
     /// The upload records the file's size and modification time when it opens the file, and fails
-    /// if either has changed. A multipart upload checks after it reads each part. A single-request
-    /// upload checks on every attempt, before it sends its last bytes, or when it sends the
-    /// request for an empty file. This includes a file that
-    /// grew, such as a log that is still being written, and a file whose modification time alone
-    /// changed, such as from `touch`. When the length was taken from the file's size, the upload
-    /// also fails if the file it opens no longer has the size and modification time read when this
-    /// stream was built. Renaming or replacing the path does not fail the upload, which keeps
-    /// reading the file it opened. A rewrite that changes neither the size nor, within the
+    /// if either has changed. A multipart upload checks after it reads each part, and again before
+    /// it completes the upload. A single-request upload checks on every attempt, before it sends
+    /// its last bytes. This includes a file that grew, such as a log that is still being written,
+    /// and a file whose modification time alone changed, such as from `touch`. When the length was
+    /// taken from the file's size, the upload also fails if the file it opens no longer has the
+    /// size read when this stream was built. Renaming or replacing the path does not fail the
+    /// upload, which keeps reading the file it opened. A rewrite that changes neither the size nor, within the
     /// filesystem's timestamp resolution, the modification time is not detected. To have S3 reject
     /// an object that doesn't match the file as it was before the upload, calculate the file's
     /// checksum first and supply it with
@@ -199,8 +198,9 @@ impl InputStream {
         match self.inner {
             RawInputStream::Buf(bytes) => Ok(SdkBody::from(bytes)),
             RawInputStream::Fs(path_body) => {
-                let (file, snapshot) = path_body.open()?;
-                let source = FileBodySource::new(file, snapshot, buffer_pool);
+                let handle = path_body.open()?;
+                path_body.check_length(&handle)?;
+                let source = FileBodySource::new(handle, buffer_pool);
                 let offset = path_body.offset;
                 let length = path_body.length;
                 if direct_io {

@@ -3,7 +3,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 use std::cmp;
-use std::fs::File;
 use std::future::{poll_fn, Future};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -13,7 +12,7 @@ use bytes::{Buf, Bytes};
 use tokio::sync::Notify;
 
 use crate::io::error::Error;
-use crate::io::fs::{read_exact_at, FileSnapshot};
+use crate::io::fs::FileHandle;
 use crate::io::path_body::PathBody;
 use crate::io::stream::RawInputStream;
 use crate::io::InputStream;
@@ -194,6 +193,19 @@ impl PartReader {
             _ => None,
         }
     }
+
+    /// Returns an error when a file source no longer has the size and
+    /// modification time it had when it was opened. Does nothing for other
+    /// sources.
+    ///
+    /// Run after every part has been read and before the upload completes, so
+    /// that a change made while the parts were read fails the upload.
+    pub(crate) async fn validate_source(&self) -> Result<(), crate::error::Error> {
+        match &self.inner {
+            Inner::Fs(path_body) => Ok(path_body.validate(&self.stream_cx).await?),
+            Inner::Bytes(_) | Inner::Dyn(_) => Ok(()),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -360,10 +372,7 @@ impl BytesPartReader {
 struct PathBodyPartReader {
     body: PathBody,
     state: Mutex<PartReaderState>, // std Mutex
-    file: Arc<File>,
-    /// The file's size and modification time when it was opened. Every part
-    /// read is followed by a check against it.
-    snapshot: FileSnapshot,
+    handle: Arc<FileHandle>,
 }
 
 impl PathBodyPartReader {
@@ -373,15 +382,14 @@ impl PathBodyPartReader {
         // order is sequential so kernel readahead would help, but concurrent execution creates
         // some scatter. Benchmark before adding.
         // TODO(vnext): does this need to be async now?
-        let (file, snapshot) = body.open()?;
-        let file = Arc::new(file);
+        let handle = body.open()?;
+        body.check_length(&handle)?;
         let offset = body.offset;
         let content_length = body.length;
         Ok(Self {
             body,
             state: Mutex::new(PartReaderState::new(content_length).with_offset(offset)),
-            file,
-            snapshot,
+            handle: Arc::new(handle),
         })
     }
 }
@@ -403,23 +411,22 @@ impl PathBodyPartReader {
         let mut dst = stream_cx.part_buffer();
         poll_fn(|cx| dst.poll_acquire(cx, part_size)).await?;
 
-        // Each part is checked after its read, so a change before the last
-        // part finishes reading fails the upload, including growth.
+        // Validating after each part fails the upload as soon as the file
+        // changes, without sending the remaining parts. The check before
+        // completion is what guarantees it.
         let read_error = |e| Error::io_at("reading", &self.body.path, e);
         if stream_cx.direct_io() {
             // Managed threads: read directly, no thread pool hop.
-            read_exact_at(&self.file, &mut dst, offset)
-                .map_err(|e| read_error(self.snapshot.read_error(&self.file, e)))?;
-            self.snapshot
-                .check_unchanged(&self.file)
+            self.handle
+                .read_exact_at(&mut dst, offset)
+                .and_then(|()| self.handle.validate())
                 .map_err(read_error)?;
         } else {
             // Shared runtime: offload to blocking thread pool.
-            let fd = Arc::clone(&self.file);
-            let snapshot = self.snapshot;
+            let handle = Arc::clone(&self.handle);
             dst = tokio::task::spawn_blocking(move || {
-                read_exact_at(&fd, &mut dst, offset).map_err(|e| snapshot.read_error(&fd, e))?;
-                snapshot.check_unchanged(&fd)?;
+                handle.read_exact_at(&mut dst, offset)?;
+                handle.validate()?;
                 Ok::<_, std::io::Error>(dst)
             })
             .await?
@@ -432,6 +439,19 @@ impl PathBodyPartReader {
         });
 
         Ok(Some(PartData::from_segmented(part_number, dst.freeze())))
+    }
+
+    /// Returns an error when the file no longer has the size and modification
+    /// time it had when it was opened. Runs on the same thread choice as the
+    /// part reads.
+    async fn validate(&self, stream_cx: &StreamContext) -> Result<(), Error> {
+        let result = if stream_cx.direct_io() {
+            self.handle.validate()
+        } else {
+            let handle = Arc::clone(&self.handle);
+            tokio::task::spawn_blocking(move || handle.validate()).await?
+        };
+        result.map_err(|e| Error::io_at("reading", &self.body.path, e))
     }
 
     /// Claims the next disjoint file range without performing I/O.
@@ -858,6 +878,44 @@ mod test {
             let error = future.await.unwrap_err();
             assert!(
                 format!("{error:?}").contains("size changed from 30 to 38 bytes"),
+                "{error:?}"
+            );
+        }
+    }
+
+    #[cfg_attr(miri, ignore)]
+    #[tokio::test]
+    async fn path_reader_validate_source_fails_after_the_file_changes() {
+        for direct_io in [true, false] {
+            let mut tmp = NamedTempFile::new().unwrap();
+            tmp.write_all(&[7u8; 20]).unwrap();
+            let reader = Arc::new(
+                Builder::new()
+                    .part_size(10)
+                    .direct_io(direct_io)
+                    .stream(InputStream::read_from().path(tmp.path()).build().unwrap())
+                    .buffer_pool(test_pool())
+                    .metrics(test_metrics())
+                    .telemetry(test_telemetry())
+                    .build()
+                    .unwrap(),
+            );
+            for _ in 0..2 {
+                let PartReadStart::Ready(future) = reader.start_part_read().await else {
+                    panic!("file source unexpectedly blocked");
+                };
+                assert_eq!(future.await.unwrap().unwrap().data.len(), 10);
+            }
+            reader.validate_source().await.unwrap();
+
+            // A change after the last part was read is caught only here.
+            tmp.write_all(b"appended").unwrap();
+            tmp.flush().unwrap();
+
+            let error = reader.validate_source().await.unwrap_err();
+            assert_eq!(error.kind(), &crate::error::ErrorKind::IOError);
+            assert!(
+                format!("{error:?}").contains("size changed from 20 to 28 bytes"),
                 "{error:?}"
             );
         }
@@ -1318,7 +1376,7 @@ mod test {
             path: tmp.path().to_path_buf(),
             offset: 10,
             length: 20,
-            built: None,
+            file_len: None,
         };
         let reader = PathBodyPartReader::new(path_body).unwrap();
         let stream_cx = test_stream_cx(5);
@@ -1364,7 +1422,7 @@ mod test {
             path: tmp.path().to_path_buf(),
             offset: 0,
             length,
-            built: None,
+            file_len: None,
         };
         let reader = PathBodyPartReader::new(path_body).unwrap();
         let stream_cx = test_stream_cx(5);
@@ -1391,7 +1449,7 @@ mod test {
             path: tmp.path().to_path_buf(),
             offset: 0,
             length: 3,
-            built: None,
+            file_len: None,
         };
         let reader = PathBodyPartReader::new(path_body).unwrap();
         let stream_cx = test_stream_cx(10);

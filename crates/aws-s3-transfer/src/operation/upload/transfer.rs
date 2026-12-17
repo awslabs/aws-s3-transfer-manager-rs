@@ -1639,6 +1639,12 @@ impl UploadTransfer {
         if let Err(error) = validate_distinct_part_numbers(&completed_parts) {
             return self.complete_mpu_failed(crate::error::invalid_input(error));
         }
+        // Every part has been read. A file source that changed since it was
+        // opened fails here, before Complete stores an object mixing old and
+        // new bytes.
+        if let Err(error) = part_reader.validate_source().await {
+            return self.complete_mpu_failed(error);
+        }
 
         let object_size = match plan.mpu_object_size(bytes_read) {
             Ok(object_size) => object_size,

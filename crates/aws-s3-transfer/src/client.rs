@@ -615,9 +615,9 @@ impl Client {
     /// [`FsWalker::builder().recursive(true)`](crate::io::walk::FsWalkerBuilder::recursive),
     /// as in the example below.
     ///
-    /// Each file is compared against the size and modification time the directory listing
-    /// recorded, and its upload fails if the file changes before or while it is uploaded, as
-    /// described for [`InputStream::from_path`](crate::io::InputStream::from_path). With the default
+    /// A file's upload fails if its size differs from the size the directory listing recorded
+    /// when the upload opens it, or if the file changes while it is uploaded, as described for
+    /// [`InputStream::from_path`](crate::io::InputStream::from_path). With the default
     /// [`FailedTransferPolicy::Abort`](crate::types::FailedTransferPolicy::Abort), one such file
     /// stops the batch. To upload a directory whose files are still being written, such as active
     /// logs, use [`FailedTransferPolicy::Continue`](crate::types::FailedTransferPolicy::Continue);

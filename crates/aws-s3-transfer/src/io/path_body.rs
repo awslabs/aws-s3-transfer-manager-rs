@@ -4,9 +4,9 @@
  */
 
 use crate::error::{self, Error};
-use crate::io::fs::{open_without_blocking, restore_blocking, FileSnapshot};
+use crate::io::fs::{open_without_blocking, restore_blocking, source_changed_size, FileHandle};
 use crate::io::stream::{InputStream, RawInputStream};
-use std::fs::{self, File};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Input stream designed to wrap file based input.
@@ -18,9 +18,9 @@ pub(super) struct PathBody {
     pub(super) length: u64,
     // The byte-offset to start reading from
     pub(super) offset: u64,
-    // The file's size and modification time when `length` was derived from
-    // its size, or `None` when the caller set the length
-    pub(super) built: Option<FileSnapshot>,
+    // The file's size that `length` was derived from, or `None` when the
+    // caller set the length
+    pub(super) file_len: Option<u64>,
 }
 
 impl PathBody {
@@ -45,8 +45,7 @@ impl PathBody {
         Ok(())
     }
 
-    /// Opens the file this body reads, and records its size and modification
-    /// time for the upload to compare against.
+    /// Opens the file this body reads.
     ///
     /// The file type is read from the opened handle, so a path that names a
     /// different file by the time it is opened is checked as that file. On
@@ -55,10 +54,8 @@ impl PathBody {
     /// Returns [`ErrorKind::InputInvalid`](crate::error::ErrorKind::InputInvalid)
     /// when the opened handle is not a regular file, and
     /// [`ErrorKind::IOError`](crate::error::ErrorKind::IOError) when the path
-    /// cannot be opened, its metadata cannot be read, or the length was derived
-    /// from the file's size and the opened file no longer has that size or
-    /// modification time.
-    pub(super) fn open(&self) -> Result<(File, FileSnapshot), Error> {
+    /// cannot be opened or its metadata cannot be read.
+    pub(super) fn open(&self) -> Result<FileHandle, Error> {
         let path = &self.path;
         let file = open_without_blocking(path).map_err(|e| error::io_at("opening", path, e))?;
         // On Windows, `is_file` holds for pipes, and reading the metadata of a
@@ -74,17 +71,30 @@ impl PathBody {
         if !metadata.is_file() {
             return Err(not_regular_file(path));
         }
-        // The snapshot comes from the same metadata as the type check. When the
-        // length was derived from the file's size, the file must still match
-        // the metadata that size was read from.
-        let snapshot = FileSnapshot::from_metadata(&metadata);
-        if let Some(built) = &self.built {
-            built
-                .check_matches(&snapshot)
-                .map_err(|e| error::io_at("opening", path, e))?;
-        }
         restore_blocking(&file).map_err(|e| error::io_at("opening", path, e))?;
-        Ok((file, snapshot))
+        Ok(FileHandle::new(file, &metadata))
+    }
+
+    /// Checks that `handle`, opened by [`open`](Self::open), still has the size
+    /// this body's length was derived from.
+    ///
+    /// A length taken from the file's size when the body was built is stale if
+    /// the file grew or shrank before it was opened. Only the size is
+    /// compared: the upload reads the file as it was when opened, so a change
+    /// that keeps the size doesn't affect it. Does nothing when the caller set
+    /// the length.
+    ///
+    /// Returns [`ErrorKind::IOError`](crate::error::ErrorKind::IOError) when the
+    /// size differs.
+    pub(super) fn check_length(&self, handle: &FileHandle) -> Result<(), Error> {
+        match self.file_len {
+            Some(expected) if handle.len_at_open() != expected => Err(error::io_at(
+                "opening",
+                &self.path,
+                source_changed_size(expected, handle.len_at_open()),
+            )),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -188,7 +198,7 @@ impl PathBodyBuilder {
             .ok_or_else(|| error::invalid_input("a path is required to read a file"))?;
         let offset = self.offset.unwrap_or_default();
 
-        let (length, built) = match self.length {
+        let (length, file_len) = match self.length {
             None => {
                 // TODO(aws-sdk-rust#1159, design) - evaluate if we want build() to be async and to use tokio for stat() call (bytestream FsBuilder::build() is async)
                 let metadata = match self.metadata {
@@ -208,10 +218,7 @@ impl PathBodyBuilder {
                     )));
                 }
 
-                (
-                    file_size - offset,
-                    Some(FileSnapshot::from_metadata(&metadata)),
-                )
+                (file_size - offset, Some(file_size))
             }
             Some(explicit) => (explicit, None),
         };
@@ -220,7 +227,7 @@ impl PathBodyBuilder {
             path,
             length,
             offset,
-            built,
+            file_len,
         };
 
         let stream = InputStream {
@@ -367,7 +374,7 @@ mod test {
                 path: path.clone(),
                 length: 16,
                 offset: 0,
-                built: None,
+                file_len: None,
             };
             let (opened, result) = std::sync::mpsc::channel();
             std::thread::spawn(move || opened.send(body.open().map(drop)));
@@ -434,14 +441,16 @@ mod test {
     }
 
     #[test]
-    fn test_open_rejects_a_file_whose_size_changed_since_build() {
+    fn test_check_length_rejects_a_file_whose_size_changed_since_build() {
         for contents in [&b"0123456789 and more"[..], &b"01234"[..]] {
             let tmp = tempfile::NamedTempFile::new().unwrap();
             std::fs::write(tmp.path(), b"0123456789").unwrap();
             let stream = InputStream::read_from().path(tmp.path()).build().unwrap();
             std::fs::write(tmp.path(), contents).unwrap();
 
-            let error = path_body(&stream).open().unwrap_err();
+            let body = path_body(&stream);
+            let handle = body.open().unwrap();
+            let error = body.check_length(&handle).unwrap_err();
             assert_eq!(error.kind(), &crate::error::ErrorKind::IOError);
             assert!(
                 format!("{error:?}").contains("size changed from 10"),
@@ -451,36 +460,29 @@ mod test {
     }
 
     #[test]
-    fn test_open_rejects_a_same_size_rewrite_since_build() {
+    fn test_check_length_accepts_a_same_size_change_since_build() {
         use std::time::{Duration, SystemTime};
         let tmp = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(tmp.path(), b"original").unwrap();
-        let set_modified = |seconds| {
-            let file = std::fs::OpenOptions::new()
-                .write(true)
-                .open(tmp.path())
-                .unwrap();
-            file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
-                .unwrap();
-        };
-        set_modified(1_000_000);
         let stream = InputStream::read_from().path(tmp.path()).build().unwrap();
 
-        // The same size, with a later modification time set explicitly so the
-        // test does not depend on the filesystem's timestamp resolution.
+        // A rewrite at the same size, and a later modification time as from
+        // `touch`: the upload reads the file as it is when opened.
         std::fs::write(tmp.path(), b"replaced").unwrap();
-        set_modified(2_000_000);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(tmp.path())
+            .unwrap()
+            .set_modified(SystemTime::now() + Duration::from_secs(3600))
+            .unwrap();
 
-        let error = path_body(&stream).open().unwrap_err();
-        assert_eq!(error.kind(), &crate::error::ErrorKind::IOError);
-        assert!(
-            format!("{error:?}").contains("modification time changed"),
-            "{error:?}"
-        );
+        let body = path_body(&stream);
+        let handle = body.open().unwrap();
+        body.check_length(&handle).unwrap();
     }
 
     #[test]
-    fn test_open_with_explicit_length_uses_the_size_at_open() {
+    fn test_check_length_skips_an_explicit_length() {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(tmp.path(), b"0123456789").unwrap();
         let stream = InputStream::read_from()
@@ -490,8 +492,10 @@ mod test {
             .unwrap();
         std::fs::write(tmp.path(), b"0123456789 and more").unwrap();
 
-        let (_file, snapshot) = path_body(&stream).open().unwrap();
-        assert_eq!(snapshot.len(), 19);
+        let body = path_body(&stream);
+        let handle = body.open().unwrap();
+        assert_eq!(handle.len_at_open(), 19);
+        body.check_length(&handle).unwrap();
     }
 
     #[test]

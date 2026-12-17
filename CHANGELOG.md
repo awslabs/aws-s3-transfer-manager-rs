@@ -16,10 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A file upload fails with `ErrorKind::IOError` if the file's size or modification time changes
   while it is uploaded, including a file that grows and a file whose modification time alone
   changes. The size and time are recorded when the file is opened, and checked again after each
-  multipart part is read and before a single-request upload sends its last bytes. When the length
-  was taken from the file's size, a file whose size or modification time changed between building
-  the `InputStream` and the upload opening it also fails. In `upload_objects` that baseline is the
-  directory listing, and a changed file fails under the batch's `FailedTransferPolicy`. Renaming or
+  multipart part is read, before `CompleteMultipartUpload`, and before a single-request upload
+  sends its last bytes. When the length was taken from the file's size, a file whose size changed
+  between building the `InputStream` and the upload opening it also fails. In `upload_objects`
+  that size comes from the directory listing, and a changed file fails under the batch's
+  `FailedTransferPolicy`. Renaming or
   replacing the path during the upload does not fail it. Such uploads used to succeed with a mix of
   old and new bytes, or without the bytes past the original length. A single-request upload of a
   file that shrank used to fail with `ErrorKind::ServiceError`; it now fails with `IOError`, like a
