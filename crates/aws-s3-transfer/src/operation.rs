@@ -19,6 +19,8 @@ pub mod download_objects;
 /// Types for multiple object upload operation
 pub mod upload_objects;
 
+pub(crate) mod checksum_members;
+
 // The default delimiter of the S3 object key
 pub(crate) const DEFAULT_DELIMITER: &str = "/";
 

@@ -30,9 +30,7 @@ pub struct UploadOutput {
     /// <p>For multipart uploads, the completion response replaces the initiation value, including when absent.</p>
     pub bucket_key_enabled: ::std::option::Option<bool>,
     /// <p>The algorithm that was used to create a checksum of the object.</p>
-    /// <p>Not returned for single-request uploads.</p>
-    /// <p>For multipart uploads, retained from the initiation response after successful completion.</p>
-    /// <p>Reports the initiation response's algorithm; it does not enable additional checksum calculation.</p>
+    /// <p>For a single-request upload, the algorithm of the checksum member set in the PutObject response. For a multipart upload, the algorithm the CreateMultipartUpload response reports. Unset when the response reports none.</p>
     pub checksum_algorithm: ::std::option::Option<crate::model::ChecksumAlgorithm>,
     /// <p>The Base64 encoded, 32-bit <code>CRC32 checksum</code> of the object. This checksum is only present if the checksum was uploaded with the object. When you use an API operation on an object that was uploaded using multipart uploads, this value may not be a direct checksum value of the full object. Instead, it's a calculation based on the checksum values of each individual part. For more information about how checksums are calculated with multipart uploads, see <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html#large-object-checksums"> Checking object integrity</a> in the <i>Amazon S3 User Guide</i>.</p>
     pub checksum_crc32: ::std::option::Option<::std::string::String>,
@@ -99,7 +97,7 @@ pub struct UploadOutput {
     /// <p>This functionality is only supported for objects in the Amazon S3 Express One Zone storage class in directory buckets.</p>
     /// </note>
     /// <p>Only returned for single-request uploads.</p>
-    /// <p>This is append-only object size, not general transfer length. Transfer Manager does not initiate append uploads or populate this field from request length or transfer metrics.</p>
+    /// <p>The object's size after an append upload, as S3 reports it, not general transfer length. Transfer Manager does not populate this field from request length or transfer metrics.</p>
     pub size: ::std::option::Option<i64>,
     /// <p>ID for the initiated multipart upload.</p>
     /// <p>Not returned for single-request uploads.</p>
@@ -161,9 +159,7 @@ impl UploadOutput {
         self.bucket_key_enabled
     }
     /// <p>The algorithm that was used to create a checksum of the object.</p>
-    /// <p>Not returned for single-request uploads.</p>
-    /// <p>For multipart uploads, retained from the initiation response after successful completion.</p>
-    /// <p>Reports the initiation response's algorithm; it does not enable additional checksum calculation.</p>
+    /// <p>For a single-request upload, the algorithm of the checksum member set in the PutObject response. For a multipart upload, the algorithm the CreateMultipartUpload response reports. Unset when the response reports none.</p>
     pub fn checksum_algorithm(&self) -> ::std::option::Option<&crate::model::ChecksumAlgorithm> {
         self.checksum_algorithm.as_ref()
     }
@@ -272,7 +268,7 @@ impl UploadOutput {
     /// <p>This functionality is only supported for objects in the Amazon S3 Express One Zone storage class in directory buckets.</p>
     /// </note>
     /// <p>Only returned for single-request uploads.</p>
-    /// <p>This is append-only object size, not general transfer length. Transfer Manager does not initiate append uploads or populate this field from request length or transfer metrics.</p>
+    /// <p>The object's size after an append upload, as S3 reports it, not general transfer length. Transfer Manager does not populate this field from request length or transfer metrics.</p>
     pub fn size(&self) -> ::std::option::Option<i64> {
         self.size
     }
@@ -520,17 +516,13 @@ impl UploadOutputBuilder {
         &self.bucket_key_enabled
     }
     /// <p>The algorithm that was used to create a checksum of the object.</p>
-    /// <p>Not returned for single-request uploads.</p>
-    /// <p>For multipart uploads, retained from the initiation response after successful completion.</p>
-    /// <p>Reports the initiation response's algorithm; it does not enable additional checksum calculation.</p>
+    /// <p>For a single-request upload, the algorithm of the checksum member set in the PutObject response. For a multipart upload, the algorithm the CreateMultipartUpload response reports. Unset when the response reports none.</p>
     pub fn checksum_algorithm(mut self, input: crate::model::ChecksumAlgorithm) -> Self {
         self.checksum_algorithm = ::std::option::Option::Some(input);
         self
     }
     /// <p>The algorithm that was used to create a checksum of the object.</p>
-    /// <p>Not returned for single-request uploads.</p>
-    /// <p>For multipart uploads, retained from the initiation response after successful completion.</p>
-    /// <p>Reports the initiation response's algorithm; it does not enable additional checksum calculation.</p>
+    /// <p>For a single-request upload, the algorithm of the checksum member set in the PutObject response. For a multipart upload, the algorithm the CreateMultipartUpload response reports. Unset when the response reports none.</p>
     pub fn set_checksum_algorithm(
         mut self,
         input: ::std::option::Option<crate::model::ChecksumAlgorithm>,
@@ -539,9 +531,7 @@ impl UploadOutputBuilder {
         self
     }
     /// <p>The algorithm that was used to create a checksum of the object.</p>
-    /// <p>Not returned for single-request uploads.</p>
-    /// <p>For multipart uploads, retained from the initiation response after successful completion.</p>
-    /// <p>Reports the initiation response's algorithm; it does not enable additional checksum calculation.</p>
+    /// <p>For a single-request upload, the algorithm of the checksum member set in the PutObject response. For a multipart upload, the algorithm the CreateMultipartUpload response reports. Unset when the response reports none.</p>
     pub fn get_checksum_algorithm(
         &self,
     ) -> &::std::option::Option<crate::model::ChecksumAlgorithm> {
@@ -963,7 +953,7 @@ impl UploadOutputBuilder {
     /// <p>This functionality is only supported for objects in the Amazon S3 Express One Zone storage class in directory buckets.</p>
     /// </note>
     /// <p>Only returned for single-request uploads.</p>
-    /// <p>This is append-only object size, not general transfer length. Transfer Manager does not initiate append uploads or populate this field from request length or transfer metrics.</p>
+    /// <p>The object's size after an append upload, as S3 reports it, not general transfer length. Transfer Manager does not populate this field from request length or transfer metrics.</p>
     pub fn size(mut self, input: i64) -> Self {
         self.size = ::std::option::Option::Some(input);
         self
@@ -972,7 +962,7 @@ impl UploadOutputBuilder {
     /// <p>This functionality is only supported for objects in the Amazon S3 Express One Zone storage class in directory buckets.</p>
     /// </note>
     /// <p>Only returned for single-request uploads.</p>
-    /// <p>This is append-only object size, not general transfer length. Transfer Manager does not initiate append uploads or populate this field from request length or transfer metrics.</p>
+    /// <p>The object's size after an append upload, as S3 reports it, not general transfer length. Transfer Manager does not populate this field from request length or transfer metrics.</p>
     pub fn set_size(mut self, input: ::std::option::Option<i64>) -> Self {
         self.size = input;
         self
@@ -981,7 +971,7 @@ impl UploadOutputBuilder {
     /// <p>This functionality is only supported for objects in the Amazon S3 Express One Zone storage class in directory buckets.</p>
     /// </note>
     /// <p>Only returned for single-request uploads.</p>
-    /// <p>This is append-only object size, not general transfer length. Transfer Manager does not initiate append uploads or populate this field from request length or transfer metrics.</p>
+    /// <p>The object's size after an append upload, as S3 reports it, not general transfer length. Transfer Manager does not populate this field from request length or transfer metrics.</p>
     pub fn get_size(&self) -> &::std::option::Option<i64> {
         &self.size
     }

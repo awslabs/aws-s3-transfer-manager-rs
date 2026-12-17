@@ -18,6 +18,7 @@ use super::crc::CrcAlgorithm;
 use super::{ObjectChecksumMethod, ValidationPlan, WholeObjectPlan};
 use crate::error::{self, Error};
 use crate::model::{ChecksumAlgorithm, ChecksumType, ObjectMetadata};
+use crate::operation::checksum_members::ChecksumMembers;
 
 /// The discovery error for a malformed stored `algorithm` checksum value.
 fn malformed(algorithm: &ChecksumAlgorithm, problem: &str) -> Error {
@@ -125,18 +126,18 @@ impl StoredChecksum {
     /// Does not decode or validate the value. A malformed preferred header is not
     /// replaced by a lower-priority header.
     fn preferred_checksum_header(meta: &ObjectMetadata) -> Option<(ChecksumAlgorithm, &str)> {
-        [
-            (
-                ChecksumAlgorithm::Crc64Nvme,
-                meta.checksum_crc64_nvme.as_deref(),
-            ),
-            (ChecksumAlgorithm::Crc32C, meta.checksum_crc32_c.as_deref()),
-            (ChecksumAlgorithm::Crc32, meta.checksum_crc32.as_deref()),
-            (ChecksumAlgorithm::Sha1, meta.checksum_sha1.as_deref()),
-            (ChecksumAlgorithm::Sha256, meta.checksum_sha256.as_deref()),
-        ]
-        .into_iter()
-        .find_map(|(algorithm, value)| value.map(|value| (algorithm, value)))
+        // The supported algorithms come first in `stored_checksum`'s order, so its first header
+        // is the first supported one whenever any supported header is present.
+        meta.stored_checksum().filter(|(algorithm, _)| {
+            matches!(
+                algorithm,
+                ChecksumAlgorithm::Crc64Nvme
+                    | ChecksumAlgorithm::Crc32C
+                    | ChecksumAlgorithm::Crc32
+                    | ChecksumAlgorithm::Sha1
+                    | ChecksumAlgorithm::Sha256
+            )
+        })
     }
 
     /// Returns the selected header's algorithm even when its value cannot be verified.

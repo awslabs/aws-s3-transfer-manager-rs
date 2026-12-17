@@ -154,8 +154,9 @@ Public input exposure and request forwarding are separate policies in
 operation input is flattened into `UploadInput`.
 
 `UploadInput` inherits ordinary PUT members automatically. Body and length use
-TM runtime handling; checksum selection/values belong to `ChecksumStrategy`,
-and append offsets are excluded. An unknown checksum-prefixed member requires
+TM runtime handling; checksum selection/values belong to `ChecksumStrategy`.
+The append offset (`WriteOffsetBytes`) is an ordinary PUT member, valid only
+with `append(true)`. An unknown checksum-prefixed member requires
 an explicit exposure decision instead of becoming an ordinary field.
 
 PUT forwards ordinary members automatically. Create-MPU, upload-part,

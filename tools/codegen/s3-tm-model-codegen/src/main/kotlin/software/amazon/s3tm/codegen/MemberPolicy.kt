@@ -143,6 +143,12 @@ class MemberPolicy(private val source: Model, private val sourceSymbols: RustSym
             runtime("checksum_strategy", checksum, Construction.OPTIONAL, "The checksums the upload sends: algorithm, multipart checksum type and an optional expected value. "
                 + "Without one, the upload uses [`ChecksumStrategy::default`](crate::types::ChecksumStrategy::default) "
                 + "when the S3 client's request checksum calculation is `WhenSupported`."),
+            Field(
+                "append",
+                Symbol.builder().name("bool").rustType(RustType.Bool).build(),
+                Construction.DEFAULT,
+                documentation = APPEND_DOCS,
+            ),
             runtime("failed_multipart_upload_policy", failedUpload, Construction.OPTIONAL, "How to handle a failed multipart upload."),
             // S3 documents ContentLength as a hint; a transfer holds the body to it exactly.
             modeled(put.getMember("ContentLength").orElseThrow(), "content_length").copy(
@@ -153,6 +159,9 @@ class MemberPolicy(private val source: Model, private val sourceSymbols: RustSym
                         "upload is initiated. A [`PartStream`](crate::io::PartStream) body that runs past the " +
                         "value fails before the part that exceeds it is sent, and one that ends short of it " +
                         "fails before CompleteMultipartUpload is sent.",
+            ),
+            modeled(put.getMember("WriteOffsetBytes").orElseThrow(), "write_offset_bytes").copy(
+                documentation = "Requires `append(true)`; otherwise the upload fails with `ErrorKind::InputInvalid`.",
             ),
         ) + put.members().mapNotNull {
             when (it.memberName) {
@@ -366,3 +375,14 @@ class MemberPolicy(private val source: Model, private val sourceSymbols: RustSym
         }
     }
 }
+
+private const val APPEND_DOCS =
+    "Appends the body to the end of the object, creating the object if it does not exist.\n\n" +
+        "Fails with `ErrorKind::InputInvalid` before any request is sent if the bucket is not an S3 Express " +
+        "One Zone directory bucket, or the body is a [`PartStream`](crate::io::PartStream) or has no upper " +
+        "size bound.\n\n" +
+        "If `write_offset_bytes`, `if_match` or `checksum_strategy` is unset, a HeadObject is sent first to " +
+        "read the object's current size, ETag and checksum algorithm. A mismatch fails with " +
+        "`ErrorKind::InputInvalid`.\n\n" +
+        "The checksum of `checksum_strategy`, including an expected value, and the checksum members of the " +
+        "output cover this request's data, not the object."

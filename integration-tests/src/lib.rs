@@ -10,6 +10,7 @@
 
 #![cfg(test)]
 
+mod append;
 mod assertions;
 mod download;
 mod download_objects;

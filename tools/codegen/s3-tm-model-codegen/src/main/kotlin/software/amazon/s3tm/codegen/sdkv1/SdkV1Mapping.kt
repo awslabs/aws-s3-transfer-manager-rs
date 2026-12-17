@@ -87,7 +87,8 @@ class SdkV1Mapping(val projection: TmModelProjection.Result, val symbols: SdkV1S
     val requests = listOf(
         "PutObject" to "PutObjectRequest", "CreateMultipartUpload" to "PutObjectRequest",
         "UploadPart" to "PutObjectRequest", "CompleteMultipartUpload" to "PutObjectRequest",
-        "AbortMultipartUpload" to "PutObjectRequest", "GetObject" to "GetObjectRequest",
+        "AbortMultipartUpload" to "PutObjectRequest", "HeadObject" to "PutObjectRequest",
+        "GetObject" to "GetObjectRequest",
         "HeadObject" to "GetObjectRequest",
     ).mapNotNull { (operation, input) -> request(operation, input) }
 

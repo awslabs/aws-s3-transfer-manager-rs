@@ -865,6 +865,38 @@ impl crate::operation::upload::builders::UploadFluentBuilder {
     pub fn get_checksum_strategy(&self) -> &::std::option::Option<crate::types::ChecksumStrategy> {
         self.inner.get_checksum_strategy()
     }
+    /// Appends the body to the end of the object, creating the object if it does not exist.
+    ///
+    /// Fails with `ErrorKind::InputInvalid` before any request is sent if the bucket is not an S3 Express One Zone directory bucket, or the body is a [`PartStream`](crate::io::PartStream) or has no upper size bound.
+    ///
+    /// If `write_offset_bytes`, `if_match` or `checksum_strategy` is unset, a HeadObject is sent first to read the object's current size, ETag and checksum algorithm. A mismatch fails with `ErrorKind::InputInvalid`.
+    ///
+    /// The checksum of `checksum_strategy`, including an expected value, and the checksum members of the output cover this request's data, not the object.
+    pub fn append(mut self, input: bool) -> Self {
+        self.inner = self.inner.append(input);
+        self
+    }
+    /// Appends the body to the end of the object, creating the object if it does not exist.
+    ///
+    /// Fails with `ErrorKind::InputInvalid` before any request is sent if the bucket is not an S3 Express One Zone directory bucket, or the body is a [`PartStream`](crate::io::PartStream) or has no upper size bound.
+    ///
+    /// If `write_offset_bytes`, `if_match` or `checksum_strategy` is unset, a HeadObject is sent first to read the object's current size, ETag and checksum algorithm. A mismatch fails with `ErrorKind::InputInvalid`.
+    ///
+    /// The checksum of `checksum_strategy`, including an expected value, and the checksum members of the output cover this request's data, not the object.
+    pub fn set_append(mut self, input: ::std::option::Option<bool>) -> Self {
+        self.inner = self.inner.set_append(input);
+        self
+    }
+    /// Appends the body to the end of the object, creating the object if it does not exist.
+    ///
+    /// Fails with `ErrorKind::InputInvalid` before any request is sent if the bucket is not an S3 Express One Zone directory bucket, or the body is a [`PartStream`](crate::io::PartStream) or has no upper size bound.
+    ///
+    /// If `write_offset_bytes`, `if_match` or `checksum_strategy` is unset, a HeadObject is sent first to read the object's current size, ETag and checksum algorithm. A mismatch fails with `ErrorKind::InputInvalid`.
+    ///
+    /// The checksum of `checksum_strategy`, including an expected value, and the checksum members of the output cover this request's data, not the object.
+    pub fn get_append(&self) -> &::std::option::Option<bool> {
+        self.inner.get_append()
+    }
     /// How to handle a failed multipart upload.
     pub fn failed_multipart_upload_policy(
         mut self,
@@ -903,6 +935,29 @@ impl crate::operation::upload::builders::UploadFluentBuilder {
     /// A transfer treats this as the exact size of the body. When set, the body must produce exactly this many bytes, and a mismatch fails the upload. A negative value, or one outside the body's [size hint](crate::io::InputStream::size_hint), fails when the upload is initiated. A [`PartStream`](crate::io::PartStream) body that runs past the value fails before the part that exceeds it is sent, and one that ends short of it fails before CompleteMultipartUpload is sent.
     pub fn get_content_length(&self) -> &::std::option::Option<i64> {
         self.inner.get_content_length()
+    }
+    /// <p>Specifies the offset for appending data to existing objects in bytes. The offset must be equal to the size of the existing object being appended to. If no object exists, setting this header to 0 will create a new object.</p><note>
+    /// <p>This functionality is only supported for objects in the Amazon S3 Express One Zone storage class in directory buckets.</p>
+    /// </note>
+    /// Requires `append(true)`; otherwise the upload fails with `ErrorKind::InputInvalid`.
+    pub fn write_offset_bytes(mut self, input: i64) -> Self {
+        self.inner = self.inner.write_offset_bytes(input);
+        self
+    }
+    /// <p>Specifies the offset for appending data to existing objects in bytes. The offset must be equal to the size of the existing object being appended to. If no object exists, setting this header to 0 will create a new object.</p><note>
+    /// <p>This functionality is only supported for objects in the Amazon S3 Express One Zone storage class in directory buckets.</p>
+    /// </note>
+    /// Requires `append(true)`; otherwise the upload fails with `ErrorKind::InputInvalid`.
+    pub fn set_write_offset_bytes(mut self, input: ::std::option::Option<i64>) -> Self {
+        self.inner = self.inner.set_write_offset_bytes(input);
+        self
+    }
+    /// <p>Specifies the offset for appending data to existing objects in bytes. The offset must be equal to the size of the existing object being appended to. If no object exists, setting this header to 0 will create a new object.</p><note>
+    /// <p>This functionality is only supported for objects in the Amazon S3 Express One Zone storage class in directory buckets.</p>
+    /// </note>
+    /// Requires `append(true)`; otherwise the upload fails with `ErrorKind::InputInvalid`.
+    pub fn get_write_offset_bytes(&self) -> &::std::option::Option<i64> {
+        self.inner.get_write_offset_bytes()
     }
     /// <p>Specifies the KMS key ID (Key ID, Key ARN, or Key Alias) to use for object encryption. If the KMS key doesn't exist in the same account that's issuing the command, you must use the full Key ARN not the Key ID.</p>
     /// <p><b>General purpose buckets</b> - If you specify <code>x-amz-server-side-encryption</code> with <code>aws:kms</code> or <code>aws:kms:dsse</code>, this header specifies the ID (Key ID, Key ARN, or Key Alias) of the KMS key to use. If you specify <code>x-amz-server-side-encryption:aws:kms</code> or <code>x-amz-server-side-encryption:aws:kms:dsse</code>, but do not provide <code>x-amz-server-side-encryption-aws-kms-key-id</code>, Amazon S3 uses the Amazon Web Services managed key (<code>aws/s3</code>) to protect the data.</p>

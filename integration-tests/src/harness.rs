@@ -407,6 +407,12 @@ impl TmTestClient {
         }
     }
 
+    /// The transfer manager client this target was connected with, including any override given to
+    /// [`Target::connect_mock_configured`].
+    pub(crate) fn tm(&self) -> &TmClient {
+        &self.tm
+    }
+
     /// The bucket name to target.
     pub(crate) fn bucket(&self) -> &str {
         &self.bucket

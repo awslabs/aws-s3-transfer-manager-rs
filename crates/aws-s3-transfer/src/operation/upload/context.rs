@@ -14,6 +14,7 @@ use smallvec::SmallVec;
 use crate::io::part_reader::{NextPartFuture, PartReader};
 use crate::io::{InputStream, PartData, SizeHint};
 use crate::model::{ChecksumAlgorithm, ChecksumType};
+use crate::operation::upload::append::AppendTarget;
 #[cfg(test)]
 use crate::operation::upload::observability::MultipartTransferSummary;
 use crate::operation::upload::observability::{
@@ -873,10 +874,15 @@ pub(crate) struct MultipartCompletion {
 /// succeeds or the transfer ends.
 #[derive(Debug)]
 pub(crate) enum UploadState {
-    /// Waiting to start CreateMPU or PutObject.
+    /// Waiting to start CreateMPU, HeadObject or PutObject.
     PendingInit {
         stream: Option<InputStream>,
         size_hint: SizeHint,
+        /// Whether the upload is sent as a multipart upload. Always false for an append.
+        multipart: bool,
+        /// Whether an append sends HeadObject before PutObject to read the target values the
+        /// request left unset. Always false for an upload that is not an append.
+        head_object_first: bool,
         init_in_flight: bool,
     },
     /// Multipart source production and part transmission are active.
@@ -897,6 +903,15 @@ pub(crate) enum UploadState {
     /// request's execution is dropped, so it can still be aborted. A failed
     /// request moves the state to `Aborting`.
     CompleteInFlight { upload_id: String },
+    /// HeadObject is in flight to read the target of an append upload. Its
+    /// response moves the state to `AppendTargetResolved`.
+    HeadObjectInFlight { stream: InputStream },
+    /// HeadObject returned the target of an append upload; PutObject has not
+    /// been scheduled.
+    AppendTargetResolved {
+        stream: InputStream,
+        target: AppendTarget,
+    },
     /// PutObject is in flight.
     PutObjectInFlight,
     /// Clean up the upload in S3 when failure or user requested abort.

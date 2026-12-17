@@ -50,8 +50,7 @@ object UploadRequestPolicy {
     val rules = mapOf(
         "PutObject" to Rules(emptySet(),
             controlled(setOf("Body", "ContentLength"), "Transfer stream and request-specific length.") +
-                checksum(checksumValues + "ChecksumAlgorithm") +
-                mapOf("WriteOffsetBytes" to Route.Omit("Append uploads are not supported."))),
+                checksum(checksumValues + "ChecksumAlgorithm")),
         "CreateMultipartUpload" to Rules(context + customerEncryption + objectSetup,
             checksum(setOf("ChecksumAlgorithm", "ChecksumType"))),
         "UploadPart" to Rules(context + customerEncryption,
@@ -68,13 +67,20 @@ object UploadRequestPolicy {
                 mapOf("IfMatchInitiatedTime" to Route.Omit(
                     "Abort-specific conditional parameter is not exposed; the SDK remains available.",
                 ))),
+        "HeadObject" to Rules(context + customerEncryption,
+            controlled(setOf("ChecksumMode"), "Always enabled to read the object's checksum algorithm.") +
+                controlled(setOf("IfMatch", "IfNoneMatch", "IfModifiedSince", "IfUnmodifiedSince"),
+                    "The append's conditions apply to its PutObject; the ETag is compared to IfMatch by the TM.") +
+                setOf(
+                    "PartNumber", "Range", "VersionId", "ResponseCacheControl", "ResponseContentDisposition",
+                    "ResponseContentEncoding", "ResponseContentLanguage", "ResponseContentType", "ResponseExpires",
+                ).associateWith { Route.Omit("Reads the whole current object; response overrides are unused.") }),
     )
 
     fun exposureExclusion(member: MemberShape): String? = when {
         member.memberName in checksums -> "Checksum selection and values are controlled by TM ChecksumStrategy."
         member.memberName.startsWith("Checksum") ->
             error("${member.id}: new checksum member requires an upload exposure policy")
-        member.memberName == "WriteOffsetBytes" -> "Append uploads are not supported by TM."
         else -> null
     }
 

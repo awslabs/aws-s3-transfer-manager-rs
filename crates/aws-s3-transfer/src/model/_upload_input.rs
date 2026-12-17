@@ -168,6 +168,14 @@ pub struct UploadInput {
     /// The checksums the upload sends: algorithm, multipart checksum type and an optional expected value. Without one, the upload uses [`ChecksumStrategy::default`](crate::types::ChecksumStrategy::default) when the S3 client's request checksum calculation is `WhenSupported`.
     #[cfg(not(s3_tm_out_of_tree))]
     pub checksum_strategy: ::std::option::Option<crate::types::ChecksumStrategy>,
+    /// Appends the body to the end of the object, creating the object if it does not exist.
+    ///
+    /// Fails with `ErrorKind::InputInvalid` before any request is sent if the bucket is not an S3 Express One Zone directory bucket, or the body is a [`PartStream`](crate::io::PartStream) or has no upper size bound.
+    ///
+    /// If `write_offset_bytes`, `if_match` or `checksum_strategy` is unset, a HeadObject is sent first to read the object's current size, ETag and checksum algorithm. A mismatch fails with `ErrorKind::InputInvalid`.
+    ///
+    /// The checksum of `checksum_strategy`, including an expected value, and the checksum members of the output cover this request's data, not the object.
+    pub append: bool,
     /// How to handle a failed multipart upload.
     #[cfg(not(s3_tm_out_of_tree))]
     pub failed_multipart_upload_policy:
@@ -175,6 +183,11 @@ pub struct UploadInput {
     /// <p>Size of the body in bytes. This parameter is useful when the size of the body cannot be determined automatically. For more information, see <a href="https://www.rfc-editor.org/rfc/rfc9110.html#name-content-length">https://www.rfc-editor.org/rfc/rfc9110.html#name-content-length</a>.</p>
     /// A transfer treats this as the exact size of the body. When set, the body must produce exactly this many bytes, and a mismatch fails the upload. A negative value, or one outside the body's [size hint](crate::io::InputStream::size_hint), fails when the upload is initiated. A [`PartStream`](crate::io::PartStream) body that runs past the value fails before the part that exceeds it is sent, and one that ends short of it fails before CompleteMultipartUpload is sent.
     pub content_length: ::std::option::Option<i64>,
+    /// <p>Specifies the offset for appending data to existing objects in bytes. The offset must be equal to the size of the existing object being appended to. If no object exists, setting this header to 0 will create a new object.</p><note>
+    /// <p>This functionality is only supported for objects in the Amazon S3 Express One Zone storage class in directory buckets.</p>
+    /// </note>
+    /// Requires `append(true)`; otherwise the upload fails with `ErrorKind::InputInvalid`.
+    pub write_offset_bytes: ::std::option::Option<i64>,
     /// <p>Specifies the KMS key ID (Key ID, Key ARN, or Key Alias) to use for object encryption. If the KMS key doesn't exist in the same account that's issuing the command, you must use the full Key ARN not the Key ID.</p>
     /// <p><b>General purpose buckets</b> - If you specify <code>x-amz-server-side-encryption</code> with <code>aws:kms</code> or <code>aws:kms:dsse</code>, this header specifies the ID (Key ID, Key ARN, or Key Alias) of the KMS key to use. If you specify <code>x-amz-server-side-encryption:aws:kms</code> or <code>x-amz-server-side-encryption:aws:kms:dsse</code>, but do not provide <code>x-amz-server-side-encryption-aws-kms-key-id</code>, Amazon S3 uses the Amazon Web Services managed key (<code>aws/s3</code>) to protect the data.</p>
     /// <p><b>Directory buckets</b> - To encrypt data using SSE-KMS, it's recommended to specify the <code>x-amz-server-side-encryption</code> header to <code>aws:kms</code>. Then, the <code>x-amz-server-side-encryption-aws-kms-key-id</code> header implicitly uses the bucket's default KMS customer managed key ID. If you want to explicitly set the <code> x-amz-server-side-encryption-aws-kms-key-id</code> header, it must match the bucket's default customer managed key (using key ID or ARN, not alias). Your SSE-KMS configuration can only support 1 <a href="https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html#customer-cmk">customer managed key</a> per directory bucket's lifetime. The <a href="https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html#aws-managed-cmk">Amazon Web Services managed key</a> (<code>aws/s3</code>) isn't supported. Incorrect key specification results in an HTTP <code>400 Bad Request</code> error.</p>
@@ -454,12 +467,14 @@ impl ::std::fmt::Debug for UploadInput {
         formatter.field("body", &self.body);
         #[cfg(not(s3_tm_out_of_tree))]
         formatter.field("checksum_strategy", &self.checksum_strategy);
+        formatter.field("append", &self.append);
         #[cfg(not(s3_tm_out_of_tree))]
         formatter.field(
             "failed_multipart_upload_policy",
             &self.failed_multipart_upload_policy,
         );
         formatter.field("content_length", &self.content_length);
+        formatter.field("write_offset_bytes", &self.write_offset_bytes);
         formatter.field("sse_kms_key_id", &"*** Sensitive Data Redacted ***");
         formatter.field(
             "sse_kms_encryption_context",
@@ -480,6 +495,16 @@ impl crate::model::UploadInput {
     pub fn checksum_strategy(&self) -> ::std::option::Option<&crate::types::ChecksumStrategy> {
         self.checksum_strategy.as_ref()
     }
+    /// Appends the body to the end of the object, creating the object if it does not exist.
+    ///
+    /// Fails with `ErrorKind::InputInvalid` before any request is sent if the bucket is not an S3 Express One Zone directory bucket, or the body is a [`PartStream`](crate::io::PartStream) or has no upper size bound.
+    ///
+    /// If `write_offset_bytes`, `if_match` or `checksum_strategy` is unset, a HeadObject is sent first to read the object's current size, ETag and checksum algorithm. A mismatch fails with `ErrorKind::InputInvalid`.
+    ///
+    /// The checksum of `checksum_strategy`, including an expected value, and the checksum members of the output cover this request's data, not the object.
+    pub fn append(&self) -> bool {
+        self.append
+    }
     /// How to handle a failed multipart upload.
     #[cfg(not(s3_tm_out_of_tree))]
     pub fn failed_multipart_upload_policy(
@@ -491,6 +516,13 @@ impl crate::model::UploadInput {
     /// A transfer treats this as the exact size of the body. When set, the body must produce exactly this many bytes, and a mismatch fails the upload. A negative value, or one outside the body's [size hint](crate::io::InputStream::size_hint), fails when the upload is initiated. A [`PartStream`](crate::io::PartStream) body that runs past the value fails before the part that exceeds it is sent, and one that ends short of it fails before CompleteMultipartUpload is sent.
     pub fn content_length(&self) -> ::std::option::Option<i64> {
         self.content_length
+    }
+    /// <p>Specifies the offset for appending data to existing objects in bytes. The offset must be equal to the size of the existing object being appended to. If no object exists, setting this header to 0 will create a new object.</p><note>
+    /// <p>This functionality is only supported for objects in the Amazon S3 Express One Zone storage class in directory buckets.</p>
+    /// </note>
+    /// Requires `append(true)`; otherwise the upload fails with `ErrorKind::InputInvalid`.
+    pub fn write_offset_bytes(&self) -> ::std::option::Option<i64> {
+        self.write_offset_bytes
     }
     /// <p>Specifies the KMS key ID (Key ID, Key ARN, or Key Alias) to use for object encryption. If the KMS key doesn't exist in the same account that's issuing the command, you must use the full Key ARN not the Key ID.</p>
     /// <p><b>General purpose buckets</b> - If you specify <code>x-amz-server-side-encryption</code> with <code>aws:kms</code> or <code>aws:kms:dsse</code>, this header specifies the ID (Key ID, Key ARN, or Key Alias) of the KMS key to use. If you specify <code>x-amz-server-side-encryption:aws:kms</code> or <code>x-amz-server-side-encryption:aws:kms:dsse</code>, but do not provide <code>x-amz-server-side-encryption-aws-kms-key-id</code>, Amazon S3 uses the Amazon Web Services managed key (<code>aws/s3</code>) to protect the data.</p>
@@ -559,10 +591,12 @@ pub struct UploadInputBuilder {
     pub(crate) body: ::std::option::Option<crate::io::InputStream>,
     #[cfg(not(s3_tm_out_of_tree))]
     pub(crate) checksum_strategy: ::std::option::Option<crate::types::ChecksumStrategy>,
+    pub(crate) append: ::std::option::Option<bool>,
     #[cfg(not(s3_tm_out_of_tree))]
     pub(crate) failed_multipart_upload_policy:
         ::std::option::Option<crate::types::FailedMultipartUploadPolicy>,
     pub(crate) content_length: ::std::option::Option<i64>,
+    pub(crate) write_offset_bytes: ::std::option::Option<i64>,
     pub(crate) sse_kms_key_id: ::std::option::Option<::std::string::String>,
     pub(crate) sse_kms_encryption_context: ::std::option::Option<::std::string::String>,
 }
@@ -1441,6 +1475,38 @@ impl UploadInputBuilder {
     pub fn get_checksum_strategy(&self) -> &::std::option::Option<crate::types::ChecksumStrategy> {
         &self.checksum_strategy
     }
+    /// Appends the body to the end of the object, creating the object if it does not exist.
+    ///
+    /// Fails with `ErrorKind::InputInvalid` before any request is sent if the bucket is not an S3 Express One Zone directory bucket, or the body is a [`PartStream`](crate::io::PartStream) or has no upper size bound.
+    ///
+    /// If `write_offset_bytes`, `if_match` or `checksum_strategy` is unset, a HeadObject is sent first to read the object's current size, ETag and checksum algorithm. A mismatch fails with `ErrorKind::InputInvalid`.
+    ///
+    /// The checksum of `checksum_strategy`, including an expected value, and the checksum members of the output cover this request's data, not the object.
+    pub fn append(mut self, input: bool) -> Self {
+        self.append = ::std::option::Option::Some(input);
+        self
+    }
+    /// Appends the body to the end of the object, creating the object if it does not exist.
+    ///
+    /// Fails with `ErrorKind::InputInvalid` before any request is sent if the bucket is not an S3 Express One Zone directory bucket, or the body is a [`PartStream`](crate::io::PartStream) or has no upper size bound.
+    ///
+    /// If `write_offset_bytes`, `if_match` or `checksum_strategy` is unset, a HeadObject is sent first to read the object's current size, ETag and checksum algorithm. A mismatch fails with `ErrorKind::InputInvalid`.
+    ///
+    /// The checksum of `checksum_strategy`, including an expected value, and the checksum members of the output cover this request's data, not the object.
+    pub fn set_append(mut self, input: ::std::option::Option<bool>) -> Self {
+        self.append = input;
+        self
+    }
+    /// Appends the body to the end of the object, creating the object if it does not exist.
+    ///
+    /// Fails with `ErrorKind::InputInvalid` before any request is sent if the bucket is not an S3 Express One Zone directory bucket, or the body is a [`PartStream`](crate::io::PartStream) or has no upper size bound.
+    ///
+    /// If `write_offset_bytes`, `if_match` or `checksum_strategy` is unset, a HeadObject is sent first to read the object's current size, ETag and checksum algorithm. A mismatch fails with `ErrorKind::InputInvalid`.
+    ///
+    /// The checksum of `checksum_strategy`, including an expected value, and the checksum members of the output cover this request's data, not the object.
+    pub fn get_append(&self) -> &::std::option::Option<bool> {
+        &self.append
+    }
     /// How to handle a failed multipart upload.
     #[cfg(not(s3_tm_out_of_tree))]
     pub fn failed_multipart_upload_policy(
@@ -1482,6 +1548,29 @@ impl UploadInputBuilder {
     /// A transfer treats this as the exact size of the body. When set, the body must produce exactly this many bytes, and a mismatch fails the upload. A negative value, or one outside the body's [size hint](crate::io::InputStream::size_hint), fails when the upload is initiated. A [`PartStream`](crate::io::PartStream) body that runs past the value fails before the part that exceeds it is sent, and one that ends short of it fails before CompleteMultipartUpload is sent.
     pub fn get_content_length(&self) -> &::std::option::Option<i64> {
         &self.content_length
+    }
+    /// <p>Specifies the offset for appending data to existing objects in bytes. The offset must be equal to the size of the existing object being appended to. If no object exists, setting this header to 0 will create a new object.</p><note>
+    /// <p>This functionality is only supported for objects in the Amazon S3 Express One Zone storage class in directory buckets.</p>
+    /// </note>
+    /// Requires `append(true)`; otherwise the upload fails with `ErrorKind::InputInvalid`.
+    pub fn write_offset_bytes(mut self, input: i64) -> Self {
+        self.write_offset_bytes = ::std::option::Option::Some(input);
+        self
+    }
+    /// <p>Specifies the offset for appending data to existing objects in bytes. The offset must be equal to the size of the existing object being appended to. If no object exists, setting this header to 0 will create a new object.</p><note>
+    /// <p>This functionality is only supported for objects in the Amazon S3 Express One Zone storage class in directory buckets.</p>
+    /// </note>
+    /// Requires `append(true)`; otherwise the upload fails with `ErrorKind::InputInvalid`.
+    pub fn set_write_offset_bytes(mut self, input: ::std::option::Option<i64>) -> Self {
+        self.write_offset_bytes = input;
+        self
+    }
+    /// <p>Specifies the offset for appending data to existing objects in bytes. The offset must be equal to the size of the existing object being appended to. If no object exists, setting this header to 0 will create a new object.</p><note>
+    /// <p>This functionality is only supported for objects in the Amazon S3 Express One Zone storage class in directory buckets.</p>
+    /// </note>
+    /// Requires `append(true)`; otherwise the upload fails with `ErrorKind::InputInvalid`.
+    pub fn get_write_offset_bytes(&self) -> &::std::option::Option<i64> {
+        &self.write_offset_bytes
     }
     /// <p>Specifies the KMS key ID (Key ID, Key ARN, or Key Alias) to use for object encryption. If the KMS key doesn't exist in the same account that's issuing the command, you must use the full Key ARN not the Key ID.</p>
     /// <p><b>General purpose buckets</b> - If you specify <code>x-amz-server-side-encryption</code> with <code>aws:kms</code> or <code>aws:kms:dsse</code>, this header specifies the ID (Key ID, Key ARN, or Key Alias) of the KMS key to use. If you specify <code>x-amz-server-side-encryption:aws:kms</code> or <code>x-amz-server-side-encryption:aws:kms:dsse</code>, but do not provide <code>x-amz-server-side-encryption-aws-kms-key-id</code>, Amazon S3 uses the Amazon Web Services managed key (<code>aws/s3</code>) to protect the data.</p>
@@ -1577,9 +1666,11 @@ impl UploadInputBuilder {
             body: self.body.expect("body must be set"),
             #[cfg(not(s3_tm_out_of_tree))]
             checksum_strategy: self.checksum_strategy,
+            append: self.append.unwrap_or_default(),
             #[cfg(not(s3_tm_out_of_tree))]
             failed_multipart_upload_policy: self.failed_multipart_upload_policy,
             content_length: self.content_length,
+            write_offset_bytes: self.write_offset_bytes,
             sse_kms_key_id: self.sse_kms_key_id,
             sse_kms_encryption_context: self.sse_kms_encryption_context,
         })
@@ -1628,12 +1719,14 @@ impl ::std::fmt::Debug for UploadInputBuilder {
         formatter.field("body", &self.body);
         #[cfg(not(s3_tm_out_of_tree))]
         formatter.field("checksum_strategy", &self.checksum_strategy);
+        formatter.field("append", &self.append);
         #[cfg(not(s3_tm_out_of_tree))]
         formatter.field(
             "failed_multipart_upload_policy",
             &self.failed_multipart_upload_policy,
         );
         formatter.field("content_length", &self.content_length);
+        formatter.field("write_offset_bytes", &self.write_offset_bytes);
         formatter.field("sse_kms_key_id", &"*** Sensitive Data Redacted ***");
         formatter.field(
             "sse_kms_encryption_context",

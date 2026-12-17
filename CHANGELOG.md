@@ -10,9 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `Error::http_status` returns the HTTP status of a failed service response.
+- `upload().append(true)` appends the body to an object in an S3 Express One Zone directory bucket,
+  creating the object if it does not exist. `write_offset_bytes`, `if_match` and the algorithm of
+  `checksum_strategy` address the object; when any is unset, the upload reads it from HeadObject
+  first.
 
 ### Changed
 
+- `UploadOutput::checksum_algorithm` is set for single-request uploads too, not only for multipart
+  uploads.
 - A `sleep_impl` set on the S3 client configuration (`SdkConfig` or `aws_sdk_s3::config::Builder`) also
   drives the transfer manager's retry backoff and the deadline after which it cancels and reissues a
   slow download request. Both previously used Tokio's timer directly, so an injected sleep did not
