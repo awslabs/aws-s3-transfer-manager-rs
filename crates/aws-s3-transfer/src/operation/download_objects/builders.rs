@@ -16,9 +16,9 @@ use super::{DownloadObjectsHandle, DownloadObjectsInputBuilder};
 
 /// Fluent builder for constructing a multiple object download.
 ///
-/// Walk behavior (prefix, filter, pagination) is configured by supplying an
+/// Walk behaviour (prefix, filter, pagination) is configured by supplying an
 /// [`S3Walker`] via [`walker`](Self::walker). The walker's prefix selects the
-/// objects, and each object is written at its full key under the destination.
+/// objects. By default each object is written at its full key under the destination.
 /// See [`DownloadObjectsInput`](super::DownloadObjectsInput) for the full
 /// rules.
 ///
@@ -73,8 +73,7 @@ impl DownloadObjectsFluentBuilder {
     /// Created, with any missing parents, if it does not exist. A destination
     /// that exists and is not a directory fails the transfer with
     /// [`ErrorKind::InputInvalid`](crate::error::ErrorKind::InputInvalid) from
-    /// [`join`](DownloadObjectsHandle::join). Each object is written at its
-    /// full key beneath it; see
+    /// [`join`](DownloadObjectsHandle::join). See
     /// [`DownloadObjectsInput`](super::DownloadObjectsInput) for how keys map
     /// to paths.
     pub fn destination(mut self, input: impl Into<PathBuf>) -> Self {
@@ -110,6 +109,28 @@ impl DownloadObjectsFluentBuilder {
         self.inner.get_delimiter()
     }
 
+    /// Remove the walker's prefix from local paths if it ends with the
+    /// download delimiter (default `/`). Defaults to `false`.
+    ///
+    /// With `strip_prefix(true)` and the prefix `photos/`, `photos/2023/a.jpg`
+    /// is written to `2023/a.jpg` under the destination. A prefix such as
+    /// `photos` only filters the listing and leaves local paths intact.
+    pub fn strip_prefix(mut self, input: bool) -> Self {
+        self.inner = self.inner.strip_prefix(input);
+        self
+    }
+
+    /// Set [`strip_prefix`](Self::strip_prefix). `None` restores the default of `false`.
+    pub fn set_strip_prefix(mut self, input: Option<bool>) -> Self {
+        self.inner = self.inner.set_strip_prefix(input);
+        self
+    }
+
+    /// Whether to remove the walker's directory prefix from local paths.
+    pub fn get_strip_prefix(&self) -> bool {
+        self.inner.get_strip_prefix()
+    }
+
     /// The failure policy to use when any individual object download fails.
     /// Defaults to [`FailedTransferPolicy::Abort`].
     pub fn failure_policy(mut self, input: FailedTransferPolicy) -> Self {
@@ -132,9 +153,9 @@ impl DownloadObjectsFluentBuilder {
 
     /// Walker configuration (prefix, filter, pagination, etc.).
     ///
-    /// The walker's prefix selects the objects to download and does not
-    /// change their local paths. When not set, the default walker lists the
-    /// whole bucket.
+    /// The walker's prefix selects the objects to download. It only affects
+    /// local paths when [`strip_prefix`](Self::strip_prefix) is enabled.
+    /// When not set, the default walker lists the whole bucket.
     pub fn walker(mut self, input: S3Walker) -> Self {
         self.inner = self.inner.walker(input);
         self

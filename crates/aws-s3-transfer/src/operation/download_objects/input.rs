@@ -14,18 +14,20 @@ use std::{
 
 /// Input type for downloading multiple objects from Amazon S3.
 ///
-/// Walk behavior (prefix, filter, pagination) is configured by supplying an
+/// Walk behaviour (prefix, filter, pagination) is configured by supplying an
 /// [`S3Walker`] via [`walker`](DownloadObjectsInputBuilder::walker). When not
 /// set, the default walker lists the whole bucket.
 ///
-/// Each object is written at its full key under
-/// [`destination`](Self::destination): the key, with the
-/// [`delimiter`](Self::delimiter) replaced by the platform's path separator
-/// when one is set, is the file's path relative to the destination. The
-/// walker's prefix, set with
-/// [`S3WalkerBuilder::prefix`](crate::io::walk::S3WalkerBuilder::prefix),
-/// only selects objects, so with the prefix `photos/` the key
-/// `photos/2023/a.jpg` is written to `<destination>/photos/2023/a.jpg`.
+/// By default, each object's full key is its path under [`destination`](Self::destination).
+/// With [`strip_prefix`](Self::strip_prefix) enabled, the walker's
+/// [`prefix`](crate::io::walk::S3WalkerBuilder::prefix) is removed from the
+/// local path if it ends with the download delimiter (default `/`). For
+/// example, with the prefix `photos/`, the key `photos/2023/a.jpg` is written
+/// to `<destination>/2023/a.jpg` instead of `<destination>/photos/2023/a.jpg`.
+/// A prefix such as `photos` still selects both `photos/a.jpg` and
+/// `photos-old/b.jpg` and leaves both paths intact. Any configured
+/// [`delimiter`](Self::delimiter) is replaced by the platform's path separator
+/// after stripping.
 ///
 /// 0-byte objects whose key ends in `/` (folder markers) are skipped. A key
 /// whose local path resolves outside the destination, or to the destination
@@ -51,12 +53,14 @@ pub struct DownloadObjectsInput {
     pub bucket: Option<String>,
 
     /// The destination directory to which files should be downloaded. Created
-    /// if it does not exist. Each object is written at its full key beneath
-    /// it.
+    /// if it does not exist.
     pub destination: Option<PathBuf>,
 
     /// Character used to group keys.
     pub delimiter: Option<String>,
+
+    /// Remove the walker's directory prefix from local paths. Defaults to `false`.
+    pub strip_prefix: bool,
 
     /// The failure policy to use when any individual object download fails.
     pub failure_policy: FailedTransferPolicy,
@@ -95,6 +99,11 @@ impl DownloadObjectsInput {
         self.delimiter.as_deref()
     }
 
+    /// Whether to remove the walker's directory prefix from local paths.
+    pub fn strip_prefix(&self) -> bool {
+        self.strip_prefix
+    }
+
     /// The failure policy to use when any individual object download fails.
     pub fn failure_policy(&self) -> &FailedTransferPolicy {
         &self.failure_policy
@@ -117,6 +126,7 @@ impl fmt::Debug for DownloadObjectsInput {
             .field("bucket", &self.bucket)
             .field("destination", &self.destination)
             .field("delimiter", &self.delimiter)
+            .field("strip_prefix", &self.strip_prefix)
             .field("failure_policy", &self.failure_policy)
             .field("walker", &self.walker.is_some())
             .field("max_concurrent_downloads", &self.max_concurrent_downloads)
@@ -131,6 +141,7 @@ pub struct DownloadObjectsInputBuilder {
     pub(crate) bucket: Option<String>,
     pub(crate) destination: Option<PathBuf>,
     pub(crate) delimiter: Option<String>,
+    pub(crate) strip_prefix: bool,
     pub(crate) failure_policy: FailedTransferPolicy,
     pub(crate) walker: Option<S3Walker>,
     pub(crate) max_concurrent_downloads: Option<usize>,
@@ -155,8 +166,7 @@ impl DownloadObjectsInputBuilder {
     }
 
     /// Set the destination directory. Required; an empty path counts as unset.
-    /// Created, with any missing parents, if it does not exist. Each object is
-    /// written at its full key beneath it.
+    /// Created, with any missing parents, if it does not exist.
     pub fn destination(mut self, input: impl Into<PathBuf>) -> Self {
         self.destination = Some(input.into());
         self
@@ -190,6 +200,25 @@ impl DownloadObjectsInputBuilder {
         self.delimiter.as_deref()
     }
 
+    /// Remove the walker's prefix from local paths if it ends with the
+    /// download delimiter (default `/`). Defaults to `false`.
+    /// See [`DownloadObjectsInput`] for how keys map to paths.
+    pub fn strip_prefix(mut self, input: bool) -> Self {
+        self.strip_prefix = input;
+        self
+    }
+
+    /// Set [`strip_prefix`](Self::strip_prefix). `None` restores the default of `false`.
+    pub fn set_strip_prefix(mut self, input: Option<bool>) -> Self {
+        self.strip_prefix = input.unwrap_or_default();
+        self
+    }
+
+    /// Whether to remove the walker's directory prefix from local paths.
+    pub fn get_strip_prefix(&self) -> bool {
+        self.strip_prefix
+    }
+
     /// The failure policy to use when any individual object download fails.
     /// Defaults to [`FailedTransferPolicy::Abort`].
     pub fn failure_policy(mut self, input: FailedTransferPolicy) -> Self {
@@ -212,10 +241,9 @@ impl DownloadObjectsInputBuilder {
 
     /// Walker configuration (prefix, filter, pagination, etc.).
     ///
-    /// Pass an [`S3Walker`] built via [`S3Walker::builder`] to customize the
-    /// listing. Its prefix selects the objects to download and does not
-    /// change their local paths. When not set, a default walker is used that
-    /// filters out 0-byte folder markers.
+    /// The walker's prefix selects the objects to download. It only affects
+    /// local paths when [`strip_prefix`](Self::strip_prefix) is enabled.
+    /// When not set, the default walker lists the whole bucket.
     pub fn walker(mut self, input: S3Walker) -> Self {
         self.walker = Some(input);
         self
@@ -265,6 +293,7 @@ impl DownloadObjectsInputBuilder {
             bucket: self.bucket,
             destination: self.destination,
             delimiter: self.delimiter,
+            strip_prefix: self.strip_prefix,
             failure_policy: self.failure_policy,
             walker: self.walker,
             max_concurrent_downloads: self.max_concurrent_downloads,
@@ -278,6 +307,7 @@ impl fmt::Debug for DownloadObjectsInputBuilder {
             .field("bucket", &self.bucket)
             .field("destination", &self.destination)
             .field("delimiter", &self.delimiter)
+            .field("strip_prefix", &self.strip_prefix)
             .field("failure_policy", &self.failure_policy)
             .field("walker", &self.walker.is_some())
             .field("max_concurrent_downloads", &self.max_concurrent_downloads)
@@ -289,6 +319,20 @@ impl fmt::Debug for DownloadObjectsInputBuilder {
 mod tests {
     use super::DownloadObjectsInput;
     use crate::types::FailedTransferPolicy;
+
+    // ref: awslabs/aws-s3-transfer-manager-rs#275
+    #[test]
+    fn strip_prefix_defaults_to_false_and_none_restores_it() {
+        let builder = DownloadObjectsInput::builder()
+            .bucket("test-bucket")
+            .destination("out");
+        assert!(!builder.get_strip_prefix());
+        let builder = builder.set_strip_prefix(Some(true));
+        assert!(builder.get_strip_prefix());
+        assert!(builder.clone().build().unwrap().strip_prefix());
+        let input = builder.set_strip_prefix(None).build().unwrap();
+        assert!(!input.strip_prefix());
+    }
 
     // `set_failure_policy` replaces the policy, and `None` restores the
     // default rather than keeping a previously set policy.
