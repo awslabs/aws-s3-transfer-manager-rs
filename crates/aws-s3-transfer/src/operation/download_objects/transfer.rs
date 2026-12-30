@@ -26,6 +26,7 @@ use crate::operation::download::{Download, DownloadInput, ManagedDownloadHandle}
 use crate::operation::download_objects::observability::{
     emit_event, emit_terminal_summary, DownloadObjectsEvent, DownloadObjectsStateSnapshot,
 };
+use crate::operation::DEFAULT_DELIMITER;
 use crate::telemetry::TARGET_TRANSFER_DOWNLOAD_OBJECTS;
 use crate::transfer::CompositePendingReason;
 use crate::transfer::{IoRequest, PollWork, Transfer, TransferContext, TransferId, WorkOutcome};
@@ -309,6 +310,7 @@ struct DownloadObjectsTransferInner {
     /// transfer creates or checks is derived from this one form.
     destination: PathBuf,
     delimiter: Option<String>,
+    prefix_to_strip: Option<String>,
     failure_policy: FailedTransferPolicy,
     pipeline_depth: usize,
     /// Directories already created (dedup `create_dir_all` across children
@@ -328,6 +330,10 @@ impl DownloadObjectsTransfer {
         let bucket = input.bucket().unwrap().to_string();
         let destination = input.destination().unwrap().clean();
         let delimiter = input.delimiter().map(|s| s.to_string());
+        let prefix_to_strip = walk
+            .initial_prefix()
+            .filter(|_| input.strip_prefix())
+            .map(str::to_owned);
         let failure_policy = input.failure_policy().clone();
 
         Self {
@@ -347,6 +353,7 @@ impl DownloadObjectsTransfer {
                 bucket,
                 destination,
                 delimiter,
+                prefix_to_strip,
                 failure_policy,
                 pipeline_depth,
                 created_dirs: Mutex::new(HashSet::new()),
@@ -587,6 +594,7 @@ impl DownloadObjectsTransfer {
             &self.inner.destination,
             key,
             self.inner.delimiter.as_deref(),
+            self.inner.prefix_to_strip.as_deref(),
         )?;
 
         // Create parent directories, deduped via created_dirs so we don't
@@ -1082,9 +1090,9 @@ fn replace_delim<'a>(key: &'a str, delimiter: Option<&str>, path_separator: &str
 
 /// Derive the local filesystem path for a given S3 key.
 ///
-/// The whole key is the path relative to `root_dir`, whatever prefix selected
-/// it: the delimiter, when one is set, is replaced with the OS path separator,
-/// the result is joined to `root_dir`, and the joined path is normalized.
+/// A listing prefix ending in the download delimiter can be removed before
+/// replacing the delimiter with the OS path separator. The remaining key is
+/// joined to `root_dir` and the joined path is normalised.
 /// Returns [`ErrorKind::InputInvalid`] unless the result lies beneath
 /// `root_dir`: when it lies outside `root_dir` (path traversal guard), and
 /// when it is `root_dir` itself, as for the keys `.`, `./`, and `a/..`. The
@@ -1095,14 +1103,21 @@ fn replace_delim<'a>(key: &'a str, delimiter: Option<&str>, path_separator: &str
 /// or `out/../out` contains the same paths as `out`, and the returned path is
 /// under the cleaned form. Cleaning does not consult the filesystem: `..`
 /// removes the preceding component without resolving symbolic links.
-// TODO(sep): an opt-in mode could map keys relative to the listing prefix by
-// whole path components, as the AWS CLI does.
 pub(crate) fn local_key_path(
     root_dir: &Path,
     key: &str,
     delimiter: Option<&str>,
+    prefix_to_strip: Option<&str>,
 ) -> Result<PathBuf, Error> {
-    let relative_path = replace_delim(key, delimiter, std::path::MAIN_SEPARATOR_STR);
+    // Use one directory boundary for the entire listing. Stripping `photos`
+    // from only some keys could map `photos/photos-old/a` and `photos-old/a`
+    // to the same file.
+    let separator = delimiter.unwrap_or(DEFAULT_DELIMITER);
+    let relative_key = prefix_to_strip
+        .filter(|prefix| !separator.is_empty() && prefix.ends_with(separator))
+        .and_then(|prefix| key.strip_prefix(prefix))
+        .unwrap_or(key);
+    let relative_path = replace_delim(relative_key, delimiter, std::path::MAIN_SEPARATOR_STR);
 
     let root_dir = root_dir.clean();
     let local_path = root_dir.join(relative_path.as_ref()).clean();
@@ -1303,13 +1318,38 @@ mod tests {
 
     // --- Key derivation tests (ported from worker.rs) ---
 
+    // ref: awslabs/aws-s3-transfer-manager-rs#275
+    /// A listing prefix can match part of a name. Only a complete directory
+    /// prefix is removed, once, before translating the download delimiter.
+    #[test]
+    fn strip_prefix_respects_directory_boundaries() {
+        let root = Path::new("out");
+        for (prefix, key, delimiter, expected) in [
+            ("", "a/b", None, "a/b"),
+            ("photos", "photos/photos-old/a", None, "photos/photos-old/a"),
+            ("photos", "photos-old/a", None, "photos-old/a"),
+            (
+                "notes/2021/1",
+                "notes/2021/10.txt",
+                None,
+                "notes/2021/10.txt",
+            ),
+            ("a/b/", "a/b/a/b/c", None, "a/b/c"),
+            ("a::", "a::b::c", Some("::"), "b/c"),
+            ("a:", "a::b::c", Some("::"), "a/b/c"),
+        ] {
+            let path = local_key_path(root, key, delimiter, Some(prefix)).unwrap();
+            assert_eq!(path, root.join(expected), "prefix={prefix:?}, key={key:?}");
+        }
+    }
+
     /// A delimiter of any length, `/` or not, is replaced with the path
     /// separator, and every segment of the key is kept.
     #[test]
     fn test_local_key_path_delimiters() {
         for delim in ["/", "//", "\\", "|", "delim"] {
             let key = format!("notes{delim}2021{delim}1.txt");
-            let actual = local_key_path(Path::new("test"), &key, Some(delim))
+            let actual = local_key_path(Path::new("test"), &key, Some(delim), None)
                 .unwrap_or_else(|e| panic!("delim={delim:?}: {e}"));
             assert_eq!(
                 Path::new("test/notes/2021/1.txt"),
@@ -1349,7 +1389,7 @@ mod tests {
             ("../test-2/object.dat", None, Err("outside the target")),
         ];
         for (key, delim, expected) in cases {
-            let actual = local_key_path(root, key, *delim);
+            let actual = local_key_path(root, key, *delim, None);
             match expected {
                 Ok(path) => {
                     let actual =
@@ -1378,7 +1418,7 @@ mod tests {
         for &(root, cleaned) in cases {
             let root = Path::new(root);
             for delim in [None, Some("/")] {
-                let actual = local_key_path(root, "a/b.txt", delim)
+                let actual = local_key_path(root, "a/b.txt", delim, None)
                     .unwrap_or_else(|e| panic!("root={root:?} delim={delim:?}: {e}"));
                 assert_eq!(
                     Path::new(cleaned).join("a/b.txt").clean(),
@@ -1387,7 +1427,7 @@ mod tests {
                 );
 
                 for escape in escapes {
-                    let err = local_key_path(root, escape, delim).expect_err(&format!(
+                    let err = local_key_path(root, escape, delim, None).expect_err(&format!(
                         "root={root:?} delim={delim:?} key={escape:?} must be rejected"
                     ));
                     assert_eq!(err.kind(), &ErrorKind::InputInvalid, "key={escape:?}");
@@ -1399,7 +1439,7 @@ mod tests {
                 }
 
                 for key in [".", "a/..", "./"] {
-                    let err = local_key_path(root, key, delim).expect_err(&format!(
+                    let err = local_key_path(root, key, delim, None).expect_err(&format!(
                         "root={root:?} delim={delim:?} key={key:?} maps to the destination"
                     ));
                     assert_eq!(err.kind(), &ErrorKind::InputInvalid, "key={key:?}");
@@ -1410,7 +1450,7 @@ mod tests {
                     );
                 }
 
-                let actual = local_key_path(root, "photos/", delim)
+                let actual = local_key_path(root, "photos/", delim, None)
                     .unwrap_or_else(|e| panic!("root={root:?} delim={delim:?}: {e}"));
                 assert_eq!(
                     Path::new(cleaned).join("photos").clean(),

@@ -553,9 +553,9 @@ impl Client {
 
     /// Download multiple objects from an Amazon S3 bucket to a local directory
     ///
-    /// Each object is written at its full key under the destination directory.
-    /// The walker's prefix selects the objects and does not shorten their
-    /// paths. See [`DownloadObjectsInput`](crate::operation::download_objects::DownloadObjectsInput)
+    /// By default, each object is written at its full key under the destination
+    /// directory. Use `strip_prefix(true)` to make local paths relative to the
+    /// walker's directory prefix. See [`DownloadObjectsInput`](crate::operation::download_objects::DownloadObjectsInput)
     /// for how keys map to paths.
     ///
     /// Each object is written to a temporary file beside its destination path
@@ -586,6 +586,7 @@ impl Client {
     ///         .download_objects()
     ///         .bucket("my-bucket")
     ///         .walker(S3Walker::builder().prefix("photos/").build())
+    ///         .strip_prefix(true) // photos/2023/a.jpg becomes 2023/a.jpg under dest
     ///         .destination(dest)
     ///         .initiate()?;
     ///

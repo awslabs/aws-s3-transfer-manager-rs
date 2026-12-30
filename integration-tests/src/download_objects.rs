@@ -579,6 +579,105 @@ async fn test_download_objects_walker_prefix_scopes_listing_and_paths() {
     .expect("test_download_objects_walker_prefix_scopes_listing_and_paths timed out");
 }
 
+// ref: awslabs/aws-s3-transfer-manager-rs#275
+/// The same listing prefix is removed on every page and in subdirectories.
+/// The original keys still select the objects and fetch their contents.
+#[tokio::test]
+async fn strip_prefix_downloads_relative_to_the_initial_directory() {
+    timeout(TEST_TIMEOUT, async {
+        let m = mock_tm(RuntimeConfig::default()).await;
+        let bucket = "test-bucket";
+        let objects: &[(&str, &[u8])] = &[
+            ("photos/", b""),
+            ("photos/a.jpg", b"photo"),
+            ("photos/2023/b.jpg", b"nested"),
+            ("photos-old/a.jpg", b"unrelated"),
+            ("a.jpg", b"wrong key"),
+        ];
+        seed_objects(&m.server, bucket, objects).await;
+
+        let dest = tempfile::tempdir().expect("tempdir");
+        let output = m
+            .client
+            .download_objects()
+            .bucket(bucket)
+            .destination(dest.path())
+            .walker(
+                S3Walker::builder()
+                    .prefix("photos/")
+                    .delimiter("/")
+                    .page_size(1)
+                    .build(),
+            )
+            .strip_prefix(true)
+            .initiate()
+            .expect("initiate download_objects")
+            .join()
+            .await
+            .expect("join download_objects");
+
+        assert_eq!(2, output.objects_downloaded());
+        assert!(output.failed_transfers().is_empty());
+        let expected = HashMap::from([
+            ("a.jpg", b"photo".to_vec()),
+            ("2023/b.jpg", b"nested".to_vec()),
+        ]);
+        verify_dir(dest.path(), &expected);
+        m.handle.shutdown().await.expect("shutdown");
+    })
+    .await
+    .expect("strip_prefix_downloads_relative_to_the_initial_directory timed out");
+}
+
+// ref: awslabs/aws-s3-transfer-manager-rs#275
+/// After stripping, a non-empty object at the prefix itself names the
+/// destination and a leading `..` leaves it. Both failures keep the S3 key.
+#[tokio::test]
+async fn strip_prefix_validates_the_remaining_path() {
+    timeout(TEST_TIMEOUT, async {
+        let m = mock_tm(RuntimeConfig::default()).await;
+        let bucket = "test-bucket";
+        let objects: &[(&str, &[u8])] = &[
+            ("photos/", b"not a marker"),
+            ("photos/../outside.txt", b"outside"),
+            ("photos/ok.txt", b"ok"),
+        ];
+        seed_objects(&m.server, bucket, objects).await;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dest = tmp.path().join("out");
+        let output = m
+            .client
+            .download_objects()
+            .bucket(bucket)
+            .destination(&dest)
+            .walker(S3Walker::builder().prefix("photos/").build())
+            .strip_prefix(true)
+            .failure_policy(FailedTransferPolicy::Continue)
+            .initiate()
+            .expect("initiate download_objects")
+            .join()
+            .await
+            .expect("join download_objects");
+
+        assert_eq!(1, output.objects_downloaded());
+        let mut failed = Vec::new();
+        for failure in output.failed_transfers() {
+            assert_eq!(
+                failure.error().kind(),
+                &aws_s3_transfer::error::ErrorKind::InputInvalid
+            );
+            failed.push(failure.input().key().expect("failed key"));
+        }
+        failed.sort_unstable();
+        assert_eq!(failed, ["photos/", "photos/../outside.txt"]);
+        verify_dir(tmp.path(), &HashMap::from([("out/ok.txt", b"ok".to_vec())]));
+        m.handle.shutdown().await.expect("shutdown");
+    })
+    .await
+    .expect("strip_prefix_validates_the_remaining_path timed out");
+}
+
 /// Seeds `keys`, each holding its own key as content, downloads the objects
 /// under `prefix`, and asserts each one is written at its full key beneath the
 /// destination.

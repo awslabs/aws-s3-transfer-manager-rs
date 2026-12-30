@@ -403,6 +403,11 @@ impl std::fmt::Debug for S3Walk {
 }
 
 impl S3Walk {
+    /// The configured listing prefix, unchanged when the walk enters a subdirectory.
+    pub(crate) fn initial_prefix(&self) -> Option<&str> {
+        self.config.prefix.as_deref()
+    }
+
     /// Return the next [`Object`] from the walk.
     ///
     /// Returns:

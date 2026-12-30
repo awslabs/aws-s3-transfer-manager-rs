@@ -128,7 +128,10 @@ async fn upload_directory(client: &Client) -> Result<(), aws_s3_transfer::error:
 ```
 
 **Download a prefix:**
-This will download every object under the prefix, writing each one at its full key under the destination directory. With the prefix `"photos/"`, the object `"photos/2023/a.jpg"` is written to `"/path/to/directory/photos/2023/a.jpg"`.
+By default, downloading `photos/2023/a.jpg` with the prefix `photos/` writes
+`/path/to/directory/photos/2023/a.jpg`. Add `.strip_prefix(true)` before
+`.initiate()` to write `/path/to/directory/2023/a.jpg` instead. The prefix
+must end with the download delimiter (default `/`) for it to be removed.
 
 ```rust,no_run
 use aws_s3_transfer::io::walk::S3Walker;
